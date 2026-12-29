@@ -66,7 +66,7 @@ body.present{font-size:18px}
 </header>
 <main id="main"></main>
 <div id="toast"></div>
-<datalist id="dues"><option value="Completed"><option value="Ongoing"></datalist>
+
 <datalist id="pris"><option value="High"><option value="Medium"><option value="Low"></datalist>
 <script>
 const $=s=>document.querySelector(s);
@@ -214,11 +214,23 @@ views['Weekly Work Log']=()=>{
   button('+ Add work',()=>{db.log.push(newWork(false));filter='All';save();render()},true),button('Copy work log image',()=>share('log')));
  page.classList.add('wl');return [page]};
 
+// MOM due date: Completed, Ongoing or a date from the calendar, saved as dd-mm-yyyy
+function momDue(m){
+ const found=/^(\d\d)-(\d\d)-(\d{4})$/.exec(m.due),known=['','Completed','Ongoing'];
+ const opts=[...known.map(v=>[v,v||'Choose']),['date','Pick a date']];
+ if(m.due&&!found&&!known.includes(m.due))opts.push([m.due,m.due]); // keeps text typed earlier
+ const pick=el('select',{},...opts.map(([value,textContent])=>el('option',{value,textContent})));
+ const day=el('input',{type:'date',value:found?found[3]+'-'+found[2]+'-'+found[1]:'',hidden:!found});
+ pick.value=found?'date':m.due;
+ pick.onchange=()=>{day.hidden=pick.value!=='date';m.due=day.hidden?pick.value:dmy(day.value);save()};
+ day.oninput=()=>{m.due=dmy(day.value);save()};
+ return el('div',{className:'st'},pick,day)}
+
 views['Meetings (MOM)']=()=>{
  const d=day();
  return [card('Minutes of meeting dated '+dmy(date),el('label',{textContent:'Attendees (separate with commas)'}),input(d,'att'),
-  table(['Sl. No.','Discussion Point','Action to be Taken','Due Date (date, Completed or Ongoing)','Responsible',''],
-   ...d.mom.map((m,i)=>tr(i+1,input(m,'p','area'),input(m,'a','area'),listed(m,'due','dues'),input(m,'r'),remove(()=>d.mom.splice(i,1))))),
+  table(['Sl. No.','Discussion Point','Action to be Taken','Due Date','Responsible',''],
+   ...d.mom.map((m,i)=>tr(i+1,input(m,'p','area'),input(m,'a','area'),momDue(m),input(m,'r'),remove(()=>d.mom.splice(i,1))))),
   button('+ Add point',()=>{d.mom.push({p:'',a:'',due:'',r:''});save();render()},true),button('Copy MOM image',()=>share('mom')))]};
 
 // Project numbering and progress, as in the Excel tracker
