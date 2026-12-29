@@ -8,3 +8,4 @@ __pycache__/
 *.png
 # Old sample pages contain real work text
 Daily_Work_App_Sample*.html
+*.lnk

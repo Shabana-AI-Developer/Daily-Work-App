@@ -167,13 +167,29 @@ def write_schedule(path, r):
         i = n - 3
         if i < len(r["log"]):
             w = r["log"][i]
-            values = {"A": i + 1, "B": w["p"], "C": w["a"], "D": w["role"], "E": w["cur"], "F": w["pri"],
+            num = str(w.get("num") or i + 1)
+            values = {"A": int(num) if num.isdigit() else "   " + num, "B": "      \u21b3 " + w["p"] if "." in num else w["p"], "C": w["a"], "D": w["role"], "E": w["cur"], "F": w["pri"],
                       "G": w["st"], "H": serial(w["due"]) if w["due"] else "TBD",
-                      "I": serial(w["due"]) - day if w["due"] else "", "J": w["rem"]}
+                      "I": serial(w["due"]) - day if w["due"] else w.get("days", ""), "J": w["rem"]}
             rows.append(data.row(n, values, height_for([(w["p"], 42), (w["a"], 34), (w["cur"], 34), (w["rem"], 28)])))
         else:
             rows.append((last if n == end else blank).row(n, {}))
     x = replace_rows(x, 3, rows).replace('sqref="I3:I22"', f'sqref="I3:I{end}"')
+    # Status colours for sub-topics only (their Sl. No has a dot), with "Started" added
+    styles = parts["xl/styles.xml"].decode()
+    count = int(re.search(r'<dxfs count="(\d+)"', styles).group(1))
+    blue = ('<dxf><fill><gradientFill degree="270"><stop position="0"><color theme="0"/></stop>'
+            '<stop position="1"><color rgb="FF9DC3E6"/></stop></gradientFill></fill></dxf>')
+    styles = styles.replace(f'<dxfs count="{count}"', f'<dxfs count="{count + 1}"').replace("</dxfs>", blue + "</dxfs>")
+    parts["xl/styles.xml"] = styles.encode()
+    rules = "".join(
+        f'<cfRule type="expression" dxfId="{dxf}" priority="{n}"><formula>AND($G3="{st}",ISNUMBER(SEARCH(".",$A3)))</formula></cfRule>'
+        for n, (st, dxf) in enumerate((("Completed", 2), ("Pending", 1), ("Started", count)), 1))
+    x = re.sub(r'<conditionalFormatting sqref="B3:B100">.*?</conditionalFormatting>',
+               lambda m: f'<conditionalFormatting sqref="B3:B{end}">{rules}</conditionalFormatting>', x, flags=re.S)
+    x = x.replace('<formula>AND($G3="PENDING", $I3&lt;0)</formula>',
+                  '<formula>AND($G3&lt;&gt;"Completed",ISNUMBER($I3),$I3&lt;0)</formula>')
+    x = x.replace('"Pending,Completed"', '"Pending,Started,Completed"')
     put(1, x)
     table = parts["xl/tables/table1.xml"].decode()
     table = re.sub(r"<filterColumn .*?</filterColumn>", "", table, flags=re.S)

@@ -36,6 +36,13 @@ textarea{resize:vertical;field-sizing:content}
 .lunch td{background:#f8c9c9}.lunch b{color:#a31515}
 .mini{font:inherit;font-size:12px;border:1px solid #cfd6df;background:#fff;border-radius:5px;cursor:pointer;white-space:nowrap}
 .btn:disabled{opacity:.6;cursor:default}
+.wl tr.main td{border-top:3px solid #233b50}.wl tr.sub td:first-child{padding-left:26px;color:#5b6b7c}.wl tr.sub .tree{display:flex;gap:6px;align-items:center}.wl tr.sub .tree b{font-size:22px;color:#233b50}.wl tr.sub .tree textarea{font-size:13px}.wl .tree textarea{flex:1;width:0}
+main:has(.wl){max-width:none}.card.wl{padding:12px}.wl table{table-layout:fixed}
+.wl th,.wl td{padding:5px 3px;overflow-wrap:break-word}.wl th{font-size:11px}
+.wl input,.wl textarea,.wl select{font-size:13px;padding:5px 4px;min-width:0}
+.wl select{padding:5px 0;font-size:12px}.wl input[type=date]{font-size:12px;padding:5px 2px}
+.wl .mini{white-space:normal;font-size:11px;padding:2px}.wl tr.sub td:first-child{padding-left:8px}.wl td:first-child,.wl th:first-child{white-space:nowrap;padding-right:0}.wl tr.sub td:nth-child(2){padding-left:14px!important}
+.wl th:nth-child(1){width:3.5%}.wl th:nth-child(2){width:17%}.wl th:nth-child(3){width:12%}.wl th:nth-child(4){width:8.5%}.wl th:nth-child(5){width:10%}.wl th:nth-child(6){width:9%}.wl th:nth-child(7){width:10.5%}.wl th:nth-child(8){width:12%}.wl th:nth-child(9){width:5.5%}.wl th:nth-child(10){width:7.5%}.wl th:nth-child(11){width:4.5%}
 .warn{color:#7a4a00;background:#fff3cd;padding:10px 14px;border-radius:8px;margin-bottom:14px}
 .row{display:flex;gap:8px;align-items:center;margin-top:6px}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:10px}
@@ -97,7 +104,7 @@ const table=(heads,...trs)=>el('table',{},el('tr',{},...heads.map(h=>el('th',{te
 const tr=(...cells)=>el('tr',{},...cells.map(c=>el('td',{},c)));
 const card=(title,...kids)=>el('div',{className:'card'},el('h2',{textContent:title}),...kids);
 const button=(text,fn,light)=>el('button',{className:'btn'+(light?' light':''),textContent:text,onclick:fn});
-const remove=fn=>el('button',{className:'x edit',textContent:'×',title:'Remove',onclick:()=>{fn();save();render()}});
+const remove=(fn,what='this')=>el('button',{className:'x edit',textContent:'×',title:'Delete',onclick:()=>{if(!confirm('Are you sure you want to delete '+what+'?'))return;fn();save();render()}});
 
 const above=(d,i)=>rows({slots:d.slots.slice(0,i)}).filter(r=>!r.lunch&&r.text).pop()?.text||'';
 function scheduleRow(d,s,i){
@@ -155,8 +162,8 @@ views['Updates']=()=>{
 
 views['Day End Report (EOD)']=()=>{
  const d=day(),t=tasks(d),own={v:''},list=pending(d),out=[];
- const unmarked=rows(d).filter(r=>r.text&&!r.lunch&&!r.st).length;
- if(unmarked)out.push(el('div',{className:'warn',textContent:unmarked+' row(s) have no status. Check the Updates tab before sending.'}));
+ const unmarked=rows(d).flatMap((r,i)=>r.text&&!r.lunch&&!r.st?[i+1]:[]);
+ if(unmarked.length)out.push(el('div',{className:'warn',textContent:'No status yet on Sl. No '+unmarked.join(', ')+' (lunch is skipped). Mark them on the Updates tab before sending.'}));
  const box=input(own,'v');box.placeholder='Type a pending work and press Enter';
  box.onkeydown=e=>{if(e.key==='Enter'&&own.v.trim()){d.pending.push(own.v.trim());save();render()}};
  out.push(card('Daily update',table(['SL.NO','PARTICULARS','TIME TAKEN'],...t.map((x,i)=>tr(i+1,x.work,taken(x)))),
@@ -167,24 +174,44 @@ views['Day End Report (EOD)']=()=>{
   box,button('Copy EOD image',()=>share('eod'))));
  return out};
 
-const LOGFILL={Completed:'#c6e0b4',Pending:'#ffc000'},OVERDUE='#ff5d5d';
+const LOGFILL={Completed:'#c6e0b4',Pending:'#ffc000',Started:'#9dc3e6'},OVERDUE='#ff5d5d';
 const STFILL={'Completed':['#dcfce7','#166534'],'Started (WIP)':['#fef3c7','#92400e'],'Not Started':['#fee2e2','#991b1b']};
 const paint=(e,c)=>{if(c)e.style.background=c;return e};
-function paintLog(r,row){paint(row.cells[1],LOGFILL[r.st]);if(r.st==='Pending'&&daysDue(r)<0)paint(row.cells[8],OVERDUE);return row}
+function paintLog(r,row){if(r.sub)paint(row.cells[1],LOGFILL[r.st]);if(r.st!=='Completed'&&daysDue(r)<0)paint(row.cells[8],OVERDUE);return row}
 const validDue=r=>r.due>='2000'?r.due:'';
 const daysDue=r=>validDue(r)?Math.round((new Date(r.due)-new Date(date))/864e5):'';
+// Days due can be typed: a number sets the due date, other text is kept as typed
+const addDays=(k,n)=>{const d=new Date(k+'T00:00Z');d.setUTCDate(d.getUTCDate()+n);return d.toISOString().slice(0,10)};
+const daysShown=r=>validDue(r)?String(daysDue(r)):r.daysText||'';
 function dueCells(r){
- const text=()=>validDue(r)?String(daysDue(r)):'Set a due date';
- const out=el('span',{textContent:text()}),due=input(r,'due','date');
- due.addEventListener('input',()=>{out.textContent=text();const cell=out.closest('td');if(cell)cell.style.background=r.st==='Pending'&&daysDue(r)<0?OVERDUE:''});
- return [due,out]}
+ const due=input(r,'due','date'),box=el('input',{value:daysShown(r),placeholder:'Days'});
+ const colour=()=>{const cell=box.closest('td');if(cell)cell.style.background=r.st!=='Completed'&&daysDue(r)<0?OVERDUE:''};
+ due.addEventListener('input',()=>{r.daysText='';box.value=daysShown(r);colour()});
+ box.oninput=()=>{const t=box.value.trim();
+  if(/^-?\d{1,4}$/.test(t)){r.due=addDays(date,+t);r.daysText=''}else{r.due='';r.daysText=t}
+  due.value=r.due;colour();save()};
+ return [due,box]}
+// Works are numbered 1, 2 and their sub-topics 1.1, 1.2
+function numbered(){let m=0,n=0;return db.log.map(r=>{if(r.sub&&m)return m+'.'+(++n);n=0;return String(++m)})}
+const newWork=sub=>({p:'',a:'',role:'',cur:'',pri:'Medium',st:'Pending',due:'',rem:'',sub});
+function addSub(i){let at=i+1;while(db.log[at]&&db.log[at].sub)at++;db.log.splice(at,0,newWork(true));filter='All';save();render()}
+function subCount(i){let n=0;if(!db.log[i].sub)while(db.log[i+n+1]&&db.log[i+n+1].sub)n++;return n}
 views['Weekly Work Log']=()=>{
- const f={v:filter},sel=select(f,'v',['All','Pending','Completed']);sel.style.width='160px';sel.onchange=()=>{filter=sel.value;render()};
- const shown=db.log.map((r,i)=>[r,i]).filter(([r])=>filter==='All'||r.st===filter);
- return [card('Work log (weekly)',el('label',{textContent:'Show'}),sel,
+ const f={v:filter},sel=select(f,'v',['All','Pending','Started','Completed']);sel.style.width='160px';sel.onchange=()=>{filter=sel.value;render()};
+ const nums=numbered(),shown=db.log.map((r,i)=>[r,i]).filter(([r])=>filter==='All'||r.st===filter);
+ const page=card('Work log (weekly)',el('label',{textContent:'Show'}),sel,
   table(['SL.NO','PARTICULARS','ACTION TO BE TAKEN','Role','CURRENT STATUS','PRIORITY','STATUS','DUE DATE (blank = TBD)','DAYS DUE','OTHER REMARKS',''],
-   ...shown.map(([r,i],n)=>paintLog(r,tr(n+1,input(r,'p','area'),input(r,'a','area'),input(r,'role'),input(r,'cur','area'),listed(r,'pri','pris'),select(r,'st',['Pending','Completed']),...dueCells(r),input(r,'rem','area'),remove(()=>db.log.splice(i,1)))))),
-  button('+ Add work',()=>{db.log.push({p:'',a:'',role:'',cur:'',pri:'Medium',st:'Pending',due:'',rem:''});filter='All';save();render()},true),button('Copy work log image',()=>share('log')))]};
+   ...shown.map(([r,i])=>{
+    const sub=r.sub?null:el('button',{className:'mini',textContent:'+ Sub-topic',onclick:()=>addSub(i)});
+    const work=input(r,'p','area');if(!r.sub)work.style.fontWeight='600';
+    const n=subCount(i);
+    const row=paintLog(r,tr(nums[i],work,input(r,'a','area'),input(r,'role'),input(r,'cur','area'),select(r,'pri',[...new Set(['High','Medium','Low',r.pri].filter(Boolean))]),select(r,'st',['Pending','Started','Completed']),...dueCells(r),input(r,'rem','area'),
+     el('div',{className:'st'},sub,remove(()=>db.log.splice(i,1+n),n?'this work and its '+n+' sub-topic(s)':'this work'))));
+    row.className=r.sub?'sub':'main';
+    if(r.sub){row.cells[1].style.paddingLeft='30px';row.cells[1].append(el('div',{className:'tree'},el('b',{textContent:'↳'}),work))}
+    return row})),
+  button('+ Add work',()=>{db.log.push(newWork(false));filter='All';save();render()},true),button('Copy work log image',()=>share('log')));
+ page.classList.add('wl');return [page]};
 
 views['Meetings (MOM)']=()=>{
  const d=day();
@@ -251,7 +278,7 @@ function image(title,sub,head,widths,body,o={}){
    if(line)out.push(line);line=word;
    while(x.measureText(line).width>w-16&&line.length>1){let i=line.length-1;while(i>1&&x.measureText(line.slice(0,i)).width>w-16)i--;out.push(line.slice(0,i));line=line.slice(i)}
   });out.push(line)});return out};
- const all=[{cells:[title],w:[W],b:true},...sub.map(s=>({cells:[s],w:[W]})),{cells:head,w:widths,b:true,fill:'headFill' in o?o.headFill:'#dcfbd3',color:o.headText},...body.map((r,n)=>Array.isArray(r)?{cells:r,w:widths,fills:o.fills&&o.fills(n)}:{cells:[r.label],w:[W],b:true})];
+ const all=[{cells:[title],w:[W],b:true},...sub.map(s=>({cells:[s],w:[W]})),{cells:head,w:widths,b:true,fill:'headFill' in o?o.headFill:'#dcfbd3',color:o.headText},...body.map((r,n)=>Array.isArray(r)?{cells:r,w:widths,fills:o.fills&&o.fills(n),b:o.bold&&o.bold(n)}:{cells:[r.label],w:[W],b:true})];
  all.forEach(r=>{r.lines=r.cells.map((t,i)=>wrap(t,r.w[i],r.b));r.h=Math.max(...r.lines.map(l=>l.length))*22+14});
  const H=all.reduce((a,r)=>a+r.h,0);
  c.width=(W+2)*2;c.height=(H+2)*2;x.scale(2,2);x.fillStyle='#fff';x.fillRect(0,0,W+2,H+2);
@@ -275,9 +302,9 @@ const images={
   ...tasks(d).map((t,i)=>({c:[i+1,t.work,taken(t)],grid:true})),{c:[]},
   {c:['Pending Works :-'],b:[1],span:true},
   ...pending(d).map((p,i)=>({c:[i+1,p.work,''],mid:[1]}))])},
- log:()=>{const list=db.log.filter(r=>filter==='All'||r.st===filter);return image('WORK LOG',['Date: '+date.split('-').reverse().join('/')],['SL.NO','PARTICULARS','ACTION TO BE TAKEN','Role','CURRENT STATUS','PRIORITY','STATUS','DUE DATE','DAYS DUE','OTHER REMARKS'],[75,240,230,120,190,100,115,120,80,180],
-  list.map((r,i)=>[i+1,r.p,r.a,r.role,r.cur,r.pri,r.st,validDue(r)?dmy(r.due):'TBD',validDue(r)?daysDue(r):'TBD',r.rem]),
-  {headFill:'',fills:n=>{const r=list[n],f=[];f[1]=LOGFILL[r.st];if(r.st==='Pending'&&daysDue(r)<0)f[8]=OVERDUE;return f}})},
+ log:()=>{const nums=numbered(),list=db.log.map((r,i)=>({...r,num:nums[i]})).filter(r=>filter==='All'||r.st===filter);return image('WORK LOG',['Date: '+date.split('-').reverse().join('/')],['SL.NO','PARTICULARS','ACTION TO BE TAKEN','Role','CURRENT STATUS','PRIORITY','STATUS','DUE DATE','DAYS DUE','OTHER REMARKS'],[75,240,230,120,190,125,120,120,95,180],
+  list.map(r=>[r.sub?'\u00a0\u00a0\u00a0'+r.num:r.num,r.sub?'\u00a0\u00a0\u00a0\u00a0↳\u00a0'+r.p:r.p,r.a,r.role,r.cur,r.pri,r.st,validDue(r)?dmy(r.due):'TBD',daysShown(r)||'TBD',r.rem]),
+  {headFill:'',bold:n=>!list[n].sub,fills:n=>{const r=list[n],f=[];if(r.sub)f[1]=LOGFILL[r.st];if(r.st!=='Completed'&&daysDue(r)<0)f[8]=OVERDUE;return f}})},
  mom:()=>{const d=day();return image(momTitle(),['Attendees',...attendees(d).map((a,i)=>(i+1)+'.   '+a)],['Sl. No.','Discussion Point','Action to be Taken','Due Date','Responsible'],[90,270,540,180,190],d.mom.map((m,i)=>[i+1,m.p,m.a,m.due,m.r]),{font:'"Times New Roman", serif',center:true})},
  proj:()=>{const p=db.projects[proj],list=[{n:String(proj+1),name:p.name,desc:p.desc,obj:p.obj,date:p.date,status:p.status,pct:projPct(p),level:'#c9dce6'},...p.phases.map(x=>({...x,pct:rowPct(p,x),level:levelFill(x.n)}))];
   return image('Project Status Report',['Project Tracker'],['Sl. No.','Name of the Project','Brief Description','Intended Objective (Expected Business Benefit)','Expected Completion Date','Status','Progress'],[70,230,380,400,140,130,100],
@@ -333,13 +360,13 @@ function report(k){
  const keep=date,keepFilter=filter;date=k;filter='All';
  const d=db.days[k];
  // A past date keeps the work log and projects as they were then
- if(k>=localDate()||!d.logSnap){d.logSnap=copy(db.log);d.projSnap=copy(db.projects)}
+ if(k>=localDate()||!d.logSnap){const nums=numbered();d.logSnap=copy(db.log).map((r,i)=>({...r,num:nums[i]}));d.projSnap=copy(db.projects)}
  const list=rows(d),png=c=>c.toDataURL('image/png');
  const out={date:k,
   slots:d.slots.map((s,i)=>({...s,text:list[i].text,work:list[i].text})),
   tasks:tasks(d).map(t=>({work:t.work,taken:taken(t)})),
   pending:pending(d).map(p=>p.work),
-  log:d.logSnap.map(r=>({...r,due:validDue(r)})),mom:d.mom,title:momTitle(),attendees:attendees(d),
+  log:d.logSnap.map(r=>({...r,due:validDue(r),days:r.daysText||''})),mom:d.mom,title:momTitle(),attendees:attendees(d),
   wip:+db.wip||0,projects:projectRows(d.projSnap),
   images:{Daily_Schedule:png(images.sched()),Day_End_Report:png(images.eod())}};
  if(d.mom.length)out.images.MOM=png(images.mom());

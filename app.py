@@ -5,7 +5,7 @@ Data is kept in Data\\dailywork.db. Each date's files are written to Records\\DD
 import argparse, base64, datetime, json, os, re, sqlite3, subprocess, threading, webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-import excel
+import excel, winicon
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
@@ -101,6 +101,7 @@ def open_window(address):
         edge = os.path.join(os.environ.get(root, ""), "Microsoft", "Edge", "Application", "msedge.exe")
         if os.path.isfile(edge):
             subprocess.Popen([edge, f"--app={address}"])
+            threading.Thread(target=winicon.brand_when_open).start()
             return
     webbrowser.open(address)
 
