@@ -91,11 +91,17 @@ const blankDay=()=>({slots:TIMES.map(t=>slot(t)),pending:[],hidden:[],handled:[]
 // A first-time start is empty; your own records live in the Data folder
 function seed(){return {days:{},log:[],wip:50,projects:[{name:'',desc:'',obj:'',date:'',status:'Not Started',phases:[]}]}}
 let db,rev=0,dirty=false,timer=null,saving=false,stale=false;
-const localDate=()=>{const n=new Date();return new Date(n-n.getTimezoneOffset()*6e4).toISOString().slice(0,10)};
+// A new work day begins at 9:30 AM Indian time (IST is UTC+5:30), whatever the computer's time zone
+const DAY_STARTS=9.5,IST=5.5;
+const localDate=(now=Date.now())=>new Date(now+(IST-DAY_STARTS)*36e5).toISOString().slice(0,10);
 const status=(text,bad)=>{const e=$('#status');e.textContent=text;e.style.color=bad?'#ffb4b4':'#b7e4c7'};
 function save(){if(stale)return;dirty=true;status('Saving...');clearTimeout(timer);timer=setTimeout(flush,900)}
 let date=localDate(),tab='Daily Schedule',month=date.slice(0,7),proj=0,filter='All',present=false;
 const day=()=>db.days[date]||(db.days[date]=blankDay());
+// Left open overnight: move on to the new day, unless an older date was opened on purpose
+let today=date;
+function newDay(){const now=localDate();if(now===today)return;const was=today;today=now;if(date===was){date=now;month=now.slice(0,7);render()}}
+setInterval(newDay,30000);addEventListener('focus',newDay);
 const dmy=v=>v?v.split('-').reverse().join('-'):'';
 const hasData=d=>d&&(d.slots.some(s=>s.work)||d.mom.length||d.pending.length);
 
@@ -105,6 +111,13 @@ function rows(d){let last='';return d.slots.map(s=>{if(s.lunch)return {...s,text
 function hours(time){const m=time.replace('–','-').match(/(\d+)[:;.](\d+)\s*-\s*(\d+)[:;.](\d+)/);if(!m)return 0;return ((((+m[3]*60+ +m[4])-(+m[1]*60+ +m[2]))%720+720)%720)/60}
 function tasks(d){const map=new Map();rows(d).forEach(r=>{if(!r.text||r.lunch)return;const t=map.get(r.text)||{work:r.text,h:0,st:''};if(r.st==='Done'||r.st==='Ongoing')t.h+=hours(r.time);if(r.st)t.st=r.st;map.set(r.text,t)});return [...map.values()]}
 const taken=t=>t.h?+t.h.toFixed(2)+(t.h===1?' Hour':' Hours'):t.st==='Not Done'?'Not Done':'';
+// Day end report: one line for each stretch of the same work, in time order, with the break
+const spent=m=>!m?'':m<60?m+' MIN':Math.floor(m/60)+'HR'+(m%60?m%60+'MIN':'');
+function eodRows(d){const out=[];
+ rows(d).forEach(r=>{const work=r.lunch?'Break':r.text;if(!work)return;
+  const [from,to='']=r.time.split(/\s*[-–]\s*/),missed=!r.lunch&&r.st==='Not Done',mins=Math.round(hours(r.time)*60),last=out[out.length-1];
+  if(last&&last.work===work&&last.missed===missed&&last.to===from){last.to=to;last.mins+=mins}else out.push({from,to,work,missed,mins})});
+ return out.map(x=>({time:x.to?x.from+'-'+x.to:x.from,work:x.work,taken:x.missed?'Not Done':spent(x.mins)}))}
 const pending=d=>[...tasks(d).filter(t=>t.st!=='Done'&&!d.hidden.includes(t.work)).map(t=>({work:t.work})),...d.pending.map((p,i)=>({work:p,own:i}))];
 
 function input(obj,key,type='text',after){
@@ -127,7 +140,7 @@ function scheduleRow(d,s,i){
  const before=d.slots.slice(0,i).filter(r=>!r.lunch).pop();
  const same=!s.lunch&&!s.work&&before&&before.work?el('button',{className:'mini',textContent:'Same as above',onclick:()=>{s.work=above(d,i);save();render()}}):null;
  const time=input(s,'time');time.style.minWidth='112px';
- const row=tr(i+1,time,work,el('div',{},input(s,'remarks'),same),remove(()=>d.slots.splice(i,1)));
+ const row=tr(i+1,time,work,el('div',{},input(s,'remarks'),same),el('div',{className:'st'},el('button',{className:'mini edit',textContent:'+',title:'Add a row below',onclick:()=>{d.slots.splice(i+1,0,slot(''));save();render()}}),remove(()=>d.slots.splice(i,1))));
  if(s.lunch)row.className='lunch';
  return row}
 // Lunch changes places with the chosen row; the times stay where they are
@@ -173,12 +186,12 @@ views['Updates']=()=>{
    return tr(i+1,s.time,list[i].text,st,input(s,'pct'),input(s,'reason','area'),input(s,'lost'))}).filter(Boolean)))]};
 
 views['Day End Report (EOD)']=()=>{
- const d=day(),t=tasks(d),own={v:''},list=pending(d),out=[];
+ const d=day(),own={v:''},list=pending(d),out=[];
  const unmarked=rows(d).flatMap((r,i)=>r.text&&!r.lunch&&!r.st?[i+1]:[]);
  if(unmarked.length)out.push(el('div',{className:'warn',textContent:'No status yet on Sl. No '+unmarked.join(', ')+' (lunch is skipped). Mark them on the Updates tab before sending.'}));
  const box=input(own,'v');box.placeholder='Type a pending work and press Enter';
  box.onkeydown=e=>{if(e.key==='Enter'&&own.v.trim()){d.pending.push(own.v.trim());save();render()}};
- out.push(card('Daily update',table(['SL.NO','PARTICULARS','TIME TAKEN'],...t.map((x,i)=>tr(i+1,x.work,taken(x)))),
+ out.push(card('Daily update '+date.split('-').reverse().join('/'),table(['SL.NO','Time','PARTICULARS','TIME TAKEN'],...eodRows(d).map((x,i)=>tr(i+1,el('span',{style:'white-space:nowrap',textContent:x.time}),x.work,el('b',{style:'white-space:nowrap',textContent:x.taken})))),
   el('h2',{textContent:'Pending works',style:'margin-top:18px'}),
   table(['SL.NO','PARTICULARS','Next day',''],...list.map((p,i)=>{const k=nextDay(date),done=planned(k,p.work);
    const add=button(done?'Added to '+dmy(k)+' ✓':'Add to '+dmy(k),()=>{addToDay(k,p.work);render()},true);add.disabled=done;add.style.margin=0;
@@ -349,12 +362,12 @@ const images={
   {c:['Date',short(date)],b:[0,1]},{c:[]},{c:['WORK SCHEDULE'],b:[1],span:true},{c:[]},
   {c:['Sl. No','Time','Work','Remarks'],b:[1,1,1,1],mid:[1,1,1,1],grid:true,top:true},
   ...rows(day()).map((s,i)=>({c:[i+1,s.time,s.lunch?'✕ LUNCH':s.text,s.remarks],mid:[1,1],grid:true,red:s.lunch}))]),
- eod:()=>{const d=day();return sheet([90,620,200],[
-  {c:['DAILY UPDATE','',short(date)],b:[1,0,1],big:true},
-  {c:['SL.NO','PARTICULARS','TIME TAKEN'],b:[1,1,1],mid:[1,1,1],grid:true,top:true},
-  ...tasks(d).map((t,i)=>({c:[i+1,t.work,taken(t)],grid:true})),{c:[]},
+ eod:()=>{const d=day();return sheet([80,150,640,170],[
+  {c:['DAILY UPDATE '+date.split('-').reverse().join('/')],b:[1],big:true,span:true,mid:[1],grid:true,dark:true,top:true},
+  {c:['SL.NO','Time','PARTICULARS','TIME TAKEN'],b:[1,1,1,1],mid:[1,1,1,1],grid:true,dark:true},
+  ...eodRows(d).map((x,i)=>({c:[i+1,x.time,x.work,x.taken],b:[0,0,0,1],mid:[1,1,0,1],grid:true,dark:true})),{c:[]},
   {c:['Pending Works :-'],b:[1],span:true},
-  ...pending(d).map((p,i)=>({c:[i+1,p.work,''],mid:[1]}))])},
+  ...pending(d).map((p,i)=>({c:[i+1,p.work],mid:[1]}))])},
  log:()=>{const nums=numbered(),list=db.log.map((r,i)=>({...r,num:nums[i]})).filter(r=>filter==='All'||r.st===filter);const all=db.log.map((r,i)=>({...r,num:nums[i]})),week=weekOf(date,all),next=weekOf(addDays(date,7),all);return image('WORK LOG',['Week: '+weekTitle(week)],['SL.NO','PARTICULARS','DATE','ACTION TO BE TAKEN','Role','CURRENT STATUS','PRIORITY','STATUS','DUE DATE','DAYS DUE','OTHER REMARKS'],[75,240,120,230,120,190,125,120,120,95,180],
   [...list.map(r=>[r.sub?'\u00a0\u00a0\u00a0'+r.num:r.num,r.sub?'\u00a0\u00a0\u00a0\u00a0↳\u00a0'+r.p:r.p,r.day?dmy(r.day):'',r.a,r.role,r.cur,r.pri,r.st,validDue(r)?dmy(r.due):'TBD',daysShown(r)||'TBD',r.rem]),...[['This week',week],['Next week',next]].flatMap(([t,w])=>[{label:t},...w.map(d=>({label:d.name+' '+d.date+':  '+(d.work.join(';   ')||'\u2013')}))])],
   {headFill:'',bold:n=>list[n]&&!list[n].sub,fills:n=>{const r=list[n],f=[];if(!r)return f;if(r.sub)f[1]=LOGFILL[r.st];if(r.st!=='Completed'&&daysDue(r)<0)f[9]=OVERDUE;return f}})},
@@ -378,7 +391,7 @@ function sheet(widths,data){
   if(r.top&&from===null)from=y;
   r.l.forEach((l,i)=>{const w=r.span?W:widths[i];
    if(r.red&&(i===1||i===2)){x.fillStyle='#f4a6a6';x.fillRect(px,y,w,r.h)}
-   if(r.grid){x.strokeStyle='#c8c8c8';x.strokeRect(px,y,w,r.h)}
+   if(r.grid){x.strokeStyle=r.dark?'#000':'#c8c8c8';x.strokeRect(px,y,w,r.h)}
    x.fillStyle='#000';x.font=font(r.b&&r.b[i],r.big);
    l.forEach((t,k)=>x.fillText(t,r.mid&&r.mid[i]?px+(w-x.measureText(t).width)/2:px+6,y+6+k*21));px+=w});
   y+=r.h;if(r.grid)to=y});
@@ -417,7 +430,7 @@ function report(k){
  const list=rows(d),png=c=>c.toDataURL('image/png');
  const out={date:k,
   slots:d.slots.map((s,i)=>({...s,text:list[i].text,work:list[i].text})),
-  tasks:tasks(d).map(t=>({work:t.work,taken:taken(t)})),
+  eod:eodRows(d),
   pending:pending(d).map(p=>p.work),
   log:d.logSnap.map(r=>({...r,due:validDue(r),days:r.daysText||''})),mom:d.mom,title:momTitle(),attendees:attendees(d),
   week:[...weekOf(k,d.logSnap),...weekOf(addDays(k,7),d.logSnap)].map(({name,date,work})=>({name,date,work})),wip:+db.wip||0,projects:projectRows(d.projSnap),

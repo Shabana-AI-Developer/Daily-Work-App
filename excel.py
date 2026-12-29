@@ -170,6 +170,56 @@ def add_week(parts, week, head, body):
         parts[name] = parts[name].decode().replace(end, new + end).encode()
 
 
+def eod_styles(parts):
+    """Boxed Bookman styles for the day end report. Returns the number of each."""
+    styles = parts["xl/styles.xml"].decode()
+
+    def add(tag, items):
+        nonlocal styles
+        count = int(re.search(rf'<{tag} count="(\d+)"', styles).group(1))
+        styles = re.sub(rf'<{tag} count="\d+"', f'<{tag} count="{count + len(items)}"', styles, count=1)
+        styles = styles.replace(f"</{tag}>", "".join(items) + f"</{tag}>", 1)
+        return count
+
+    font = lambda bold, size: f'<font>{"<b/>" if bold else ""}<sz val="{size}"/><name val="Bookman Old Style"/><family val="1"/></font>'
+    plain = add("fonts", [font(False, 11), font(True, 11), font(True, 16)])
+    bold, title = plain + 1, plain + 2
+    box = add("borders", ['<border><left style="thin"/><right style="thin"/><top style="thin"/><bottom style="thin"/><diagonal/></border>'])
+    looks = {"title": (title, "center"), "head": (bold, "center"), "mid": (plain, "center"), "text": (plain, "left"), "bold": (bold, "center")}
+    first = add("cellXfs", [f'<xf numFmtId="0" fontId="{f}" fillId="0" borderId="{box}" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1">'
+                            f'<alignment horizontal="{h}" vertical="center" wrapText="1"/></xf>' for f, h in looks.values()])
+    parts["xl/styles.xml"] = styles.encode()
+    return {name: first + n for n, name in enumerate(looks)}
+
+
+def day_end_sheet(parts, r):
+    s = eod_styles(parts)
+    rows = []
+
+    def add(values, looks, height=None):
+        n = len(rows) + 1
+        ht = f' ht="{height}" customHeight="1"' if height else ""
+        rows.append(f'<row r="{n}"{ht}>' + "".join(cell(f"{c}{n}", values.get(c), s[look]) for c, look in zip("ABCD", looks)) + "</row>")
+
+    date = datetime.date.fromisoformat(r["date"]).strftime("%d/%m/%Y")
+    add({"A": f"DAILY UPDATE {date}"}, ["title"] * 4, 27)
+    add({"A": "SL.NO", "B": "Time", "C": "PARTICULARS", "D": "TIME TAKEN"}, ["head"] * 4, 20)
+    for i, t in enumerate(r["eod"]):
+        add({"A": i + 1, "B": t["time"], "C": t["work"], "D": t["taken"]}, ["mid", "mid", "text", "bold"],
+            height_for([(t["work"], 62)], 16) or 19)
+    if r["pending"]:
+        rows.append(f'<row r="{len(rows) + 1}"/>')
+        rows.append(f'<row r="{len(rows) + 1}">{cell(f"A{len(rows) + 1}", "Pending Works :-", None)}</row>')
+        for i, work in enumerate(r["pending"]):
+            add({"A": i + 1, "C": work}, ["mid", "mid", "text"], height_for([(work, 62)], 16) or 19)
+    widths = "".join(f'<col min="{n}" max="{n}" width="{w}" customWidth="1"/>' for n, w in enumerate((9, 17, 66, 17), 1))
+    xml = parts["xl/worksheets/sheet5.xml"].decode()
+    xml = re.sub(r"<cols>.*?</cols>", f"<cols>{widths}</cols>", xml, flags=re.S)
+    xml = re.sub(r"<mergeCells.*?</mergeCells>|<dimension [^>]*/>", "", xml, flags=re.S)
+    xml = re.sub(r"<sheetData>.*?</sheetData>", lambda m: f'<sheetData>{"".join(rows)}</sheetData><mergeCells count="1"><mergeCell ref="A1:D1"/></mergeCells>', xml, flags=re.S)
+    parts["xl/worksheets/sheet5.xml"] = xml.replace('orientation="portrait"', 'orientation="landscape"').encode()
+
+
 def write_schedule(path, r):
     """One file for the day with three pages: daily schedule, updates and day end report."""
     parts = load(SCHEDULE)
@@ -202,21 +252,7 @@ def write_schedule(path, r):
         rows.append(red_lunch(parts, [row], "BC")[0] if off else row)
     put(4, replace_rows(x, 6, rows))
 
-    # Day end report
-    x = set_cell(sheet(5), "C1", day)
-    first, middle, last = Template(x, 3), Template(x, 4), Template(x, 19)
-    heading, item = Template(x, 21), Template(x, 22)
-    end = max(19, 2 + len(r["tasks"]))
-    rows = []
-    for n in range(3, end + 1):
-        t = first if n == 3 else last if n == end else middle
-        i = n - 3
-        values = {"A": i + 1, "B": r["tasks"][i]["work"], "C": r["tasks"][i]["taken"]} if i < len(r["tasks"]) else {}
-        rows.append(t.row(n, values, height_for([(values.get("B", ""), 62)])))
-    rows.append(heading.row(end + 2, {"A": "Pending Works :- "}))
-    for i, work in enumerate(r["pending"]):
-        rows.append(item.row(end + 3 + i, {"A": i + 1, "B": work}))
-    put(5, replace_rows(x, 3, rows))
+    day_end_sheet(parts, r)
 
     keep_sheets(parts, {3, 4, 5})
     drop_calc_chain(parts)
