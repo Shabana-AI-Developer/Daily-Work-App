@@ -1,0 +1,377 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Daily Work</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.45 "Segoe UI",Arial,sans-serif;background:#f3f5f8;color:#1d2733}
+header{background:#233b50;color:#fff;padding:10px 20px}
+header .top{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+header b{font-size:18px;margin-right:auto}
+header input{width:auto}
+header button{font:inherit;background:#fff;border:0;border-radius:6px;padding:6px 11px;cursor:pointer}
+nav{display:flex;flex-wrap:wrap;gap:4px;margin-top:8px}
+nav button{background:none;color:#c9d6e2}
+nav button.on{background:#fff;color:#233b50;font-weight:600}
+.note{background:#fff3cd;padding:6px 20px;font-size:13px}
+main{max-width:1200px;margin:0 auto;padding:16px}
+.card{background:#fff;border-radius:10px;box-shadow:0 1px 4px #0001;padding:16px;margin-bottom:14px;overflow-x:auto}
+h2{margin:0 0 10px;font-size:18px}
+table{width:100%;border-collapse:collapse}
+th,td{border-bottom:1px solid #e4e8ee;padding:6px;text-align:left;vertical-align:top}
+th{background:#e3f6dc;font-size:12px}
+input,select,textarea{font:inherit;padding:5px 7px;border:1px solid #cfd6df;border-radius:6px;width:100%;background:#fff}
+textarea{resize:vertical;field-sizing:content}
+.btn{font:inherit;border:1px solid #233b50;background:#233b50;color:#fff;border-radius:6px;padding:6px 12px;cursor:pointer;margin:8px 8px 0 0}
+.btn.light{background:#fff;color:#233b50}
+.x{border:0;background:none;color:#a33;cursor:pointer;font-size:18px}
+.st{display:flex;flex-direction:column;gap:3px}
+.st button{font:inherit;font-size:12px;border:1px solid #cfd6df;background:#fff;padding:3px 8px;cursor:pointer;white-space:nowrap}
+.st button.on.Done{background:#1f8a4c;color:#fff}
+.st button.on.Ongoing{background:#e8a317;color:#fff}
+.st button.on.Not{background:#8a96a3;color:#fff}
+.lunch td{background:#f8c9c9}.lunch b{color:#a31515}
+.mini{font:inherit;font-size:12px;border:1px solid #cfd6df;background:#fff;border-radius:5px;cursor:pointer;white-space:nowrap}
+.btn:disabled{opacity:.6;cursor:default}
+.warn{color:#7a4a00;background:#fff3cd;padding:10px 14px;border-radius:8px;margin-bottom:14px}
+.row{display:flex;gap:8px;align-items:center;margin-top:6px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:10px}
+label{font-size:12px;color:#5a6876;display:block}
+.bar{height:10px;background:#e4e8ee;border-radius:5px;overflow:hidden;margin:4px 0 10px}
+.bar i{display:block;height:100%;background:#1f8a4c}
+.cal{display:grid;grid-template-columns:repeat(7,1fr);gap:5px}
+.cal div{border:1px solid #e4e8ee;border-radius:6px;min-height:46px;padding:5px;cursor:pointer}
+.cal .has{background:#e3f6dc;border-color:#1f8a4c;font-weight:600}
+.cal .sel{outline:3px solid #233b50}
+body.present header,body.present .edit{display:none}
+body.present{font-size:18px}
+#toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#1d2733;color:#fff;padding:10px 18px;border-radius:8px;display:none;z-index:9}
+</style>
+</head>
+<body>
+<header>
+<div class="top"><b>Daily Work</b><span id="status" style="font-size:12px"></span><button id="folder">Open folder</button><button id="prev">&#9664;</button><input type="date" id="date"><button id="next">&#9654;</button></div>
+<nav id="nav"></nav>
+</header>
+<main id="main"></main>
+<div id="toast"></div>
+<datalist id="dues"><option value="Completed"><option value="Ongoing"></datalist>
+<datalist id="pris"><option value="High"><option value="Medium"><option value="Low"></datalist>
+<script>
+const $=s=>document.querySelector(s);
+const el=(t,p={},...kids)=>{const e=Object.assign(document.createElement(t),p);e.append(...kids.filter(k=>k!=null));return e};
+const toast=m=>{const t=$('#toast');t.textContent=m;t.style.display='block';setTimeout(()=>t.style.display='none',3500)};
+const TIMES=['09:30-10:30','10:30-11:30','11:30-12:30','12:30-01:30','Lunch','02:30-03:30','03:30-04:30','04:30-05:30','05:30-06:00','06:30-07:30'];
+const LUNCH='01:30-02:30';
+const slot=(time,work='',st='')=>({time:time==='Lunch'?LUNCH:time,lunch:time==='Lunch',work,remarks:'',st,pct:'',reason:'',lost:''});
+const blankDay=()=>({slots:TIMES.map(t=>slot(t)),pending:[],hidden:[],handled:[],att:'',mom:[]});
+
+// A first-time start is empty; your own records live in the Data folder
+function seed(){return {days:{},log:[],wip:50,projects:[{name:'',desc:'',obj:'',date:'',status:'Not Started',phases:[]}]}}
+let db,rev=0,dirty=false,timer=null,saving=false,stale=false;
+const localDate=()=>{const n=new Date();return new Date(n-n.getTimezoneOffset()*6e4).toISOString().slice(0,10)};
+const status=(text,bad)=>{const e=$('#status');e.textContent=text;e.style.color=bad?'#ffb4b4':'#b7e4c7'};
+function save(){if(stale)return;dirty=true;status('Saving...');clearTimeout(timer);timer=setTimeout(flush,900)}
+let date=localDate(),tab='Daily Schedule',month=date.slice(0,7),proj=0,filter='All',present=false;
+const day=()=>db.days[date]||(db.days[date]=blankDay());
+const dmy=v=>v?v.split('-').reverse().join('-'):'';
+const hasData=d=>d&&(d.slots.some(s=>s.work)||d.mom.length||d.pending.length);
+
+// Same rules as the Excel file
+const isDitto=w=>['"','”',"''"].includes(w.trim());
+function rows(d){let last='';return d.slots.map(s=>{if(s.lunch)return {...s,text:'Lunch'};let work=s.work.trim();if(isDitto(work))work=last;else if(work)last=work;return {...s,text:work}})}
+function hours(time){const m=time.replace('–','-').match(/(\d+)[:;.](\d+)\s*-\s*(\d+)[:;.](\d+)/);if(!m)return 0;return ((((+m[3]*60+ +m[4])-(+m[1]*60+ +m[2]))%720+720)%720)/60}
+function tasks(d){const map=new Map();rows(d).forEach(r=>{if(!r.text||r.lunch)return;const t=map.get(r.text)||{work:r.text,h:0,st:''};if(r.st==='Done'||r.st==='Ongoing')t.h+=hours(r.time);if(r.st)t.st=r.st;map.set(r.text,t)});return [...map.values()]}
+const taken=t=>t.h?+t.h.toFixed(2)+(t.h===1?' Hour':' Hours'):t.st==='Not Done'?'Not Done':'';
+const pending=d=>[...tasks(d).filter(t=>t.st!=='Done'&&!d.hidden.includes(t.work)).map(t=>({work:t.work})),...d.pending.map((p,i)=>({work:p,own:i}))];
+
+function input(obj,key,type='text',after){
+ const e=el(type==='area'?'textarea':'input',{value:obj[key]??''});if(type==='area')e.rows=1;else e.type=type;
+ e.oninput=()=>{obj[key]=e.value;save()};if(after)e.onchange=after;return e}
+function select(obj,key,opts){const e=el('select',{},...opts.map(o=>el('option',{textContent:o,value:o})));e.value=obj[key];e.onchange=()=>{obj[key]=e.value;save();render()};return e}
+const listed=(obj,key,id)=>{const e=input(obj,key);e.setAttribute('list',id);return e};
+const table=(heads,...trs)=>el('table',{},el('tr',{},...heads.map(h=>el('th',{textContent:h}))),...trs);
+const tr=(...cells)=>el('tr',{},...cells.map(c=>el('td',{},c)));
+const card=(title,...kids)=>el('div',{className:'card'},el('h2',{textContent:title}),...kids);
+const button=(text,fn,light)=>el('button',{className:'btn'+(light?' light':''),textContent:text,onclick:fn});
+const remove=fn=>el('button',{className:'x edit',textContent:'×',title:'Remove',onclick:()=>{fn();save();render()}});
+
+const above=(d,i)=>rows({slots:d.slots.slice(0,i)}).filter(r=>!r.lunch&&r.text).pop()?.text||'';
+function scheduleRow(d,s,i){
+ let work;
+ if(s.lunch)work=el('b',{textContent:'✕ LUNCH'});
+ else{work=input(s,'work','area');work.addEventListener('input',()=>{if(isDitto(work.value)){work.value=s.work=above(d,i);save()}})}
+ // offered only on the first empty row after some work
+ const before=d.slots.slice(0,i).filter(r=>!r.lunch).pop();
+ const same=!s.lunch&&!s.work&&before&&before.work?el('button',{className:'mini',textContent:'Same as above',onclick:()=>{s.work=above(d,i);save();render()}}):null;
+ const time=input(s,'time');time.style.minWidth='112px';
+ const row=tr(i+1,time,work,el('div',{},input(s,'remarks'),same),remove(()=>d.slots.splice(i,1)));
+ if(s.lunch)row.className='lunch';
+ return row}
+// Lunch changes places with the chosen row; the times stay where they are
+function lunchPicker(d){
+ const at=d.slots.findIndex(s=>s.lunch);
+ const pick=el('select',{},...(at<0?[el('option',{value:-1,textContent:'No lunch'})]:[]),...d.slots.map((s,i)=>el('option',{value:i,textContent:s.time||'Row '+(i+1)})));
+ pick.value=at;pick.style.width='auto';
+ pick.onchange=()=>{const to=+pick.value;if(to<0)return;
+  if(at<0)d.slots.splice(to,0,slot('Lunch'));
+  else{const a=d.slots[at],b=d.slots[to],ta=a.time,tb=b.time;d.slots[at]=b;d.slots[to]=a;b.time=ta;a.time=tb}
+  save();render()};
+ return el('div',{className:'row',style:'margin:0 0 10px'},el('b',{textContent:'Lunch at'}),pick)}
+const nextDay=k=>{const d=new Date(k+'T00:00Z');d.setUTCDate(d.getUTCDate()+1);return d.toISOString().slice(0,10)};
+const touched=new Set();
+const planned=(k,work)=>!!db.days[k]&&rows(db.days[k]).some(r=>!r.lunch&&r.text===work);
+function addToDay(k,work){
+ const d=db.days[k]||(db.days[k]=blankDay());
+ if(!planned(k,work)){let s=d.slots.find(s=>!s.work&&!s.lunch);if(!s){s=slot('');d.slots.push(s)}s.work=work}
+ if(!d.handled.includes(work))d.handled.push(work);
+ touched.add(k);save()}
+const views={};
+views['Daily Schedule']=()=>{
+ const d=day(),out=[];
+ const prev=Object.keys(db.days).filter(k=>k<date&&hasData(db.days[k])).sort().pop();
+ if(prev){
+  const list=pending(db.days[prev]).filter(p=>!d.handled.includes(p.work));
+  if(list.length)out.push(el('div',{className:'warn'},el('b',{textContent:'Pending from '+dmy(prev)+'. Add to this day?'}),...list.map(p=>el('div',{className:'row'},el('span',{textContent:p.work}),
+   button('Add',()=>{let s=d.slots.find(s=>!s.work&&!s.lunch);if(!s){s=slot('');d.slots.push(s)}s.work=p.work;d.handled.push(p.work);save();render()}),
+   button('Not today',()=>{d.handled.push(p.work);save();render()},true)))));
+ }
+ out.push(card('Work schedule',lunchPicker(d),table(['Sl. No','Time','Work','Remarks',''],
+  ...d.slots.map((s,i)=>scheduleRow(d,s,i))),
+  button('+ Add row',()=>{d.slots.push(slot(''));save();render()},true),button('Copy schedule image',()=>share('sched'))));
+ return out};
+
+views['Updates']=()=>{
+ const d=day(),list=rows(d);
+ return [card('WORK LOG (filled from the schedule)',table(['Sl. No','Time','Work','Status (Done / Not Done)','Actually Done (% of completion)','If not Done, Reason (Other work done / other reasons)','unproductive time'],
+  ...d.slots.map((s,i)=>{
+   if(s.lunch){const row=tr(i+1,s.time,'✕ LUNCH','','','','');row.className='lunch';return row}
+   if(!list[i].text)return null;
+   const st=el('div',{className:'st'},...['Done','Ongoing','Not Done'].map(v=>el('button',{textContent:v,className:v.split(' ')[0]+(s.st===v?' on':''),onclick:()=>{s.st=s.st===v?'':v;save();render()}})));
+   return tr(i+1,s.time,list[i].text,st,input(s,'pct'),input(s,'reason','area'),input(s,'lost'))}).filter(Boolean)))]};
+
+views['Day End Report (EOD)']=()=>{
+ const d=day(),t=tasks(d),own={v:''},list=pending(d),out=[];
+ const unmarked=rows(d).filter(r=>r.text&&!r.lunch&&!r.st).length;
+ if(unmarked)out.push(el('div',{className:'warn',textContent:unmarked+' row(s) have no status. Check the Updates tab before sending.'}));
+ const box=input(own,'v');box.placeholder='Type a pending work and press Enter';
+ box.onkeydown=e=>{if(e.key==='Enter'&&own.v.trim()){d.pending.push(own.v.trim());save();render()}};
+ out.push(card('Daily update',table(['SL.NO','PARTICULARS','TIME TAKEN'],...t.map((x,i)=>tr(i+1,x.work,taken(x)))),
+  el('h2',{textContent:'Pending works',style:'margin-top:18px'}),
+  table(['SL.NO','PARTICULARS','Next day',''],...list.map((p,i)=>{const k=nextDay(date),done=planned(k,p.work);
+   const add=button(done?'Added to '+dmy(k)+' ✓':'Add to '+dmy(k),()=>{addToDay(k,p.work);render()},true);add.disabled=done;add.style.margin=0;
+   return tr(i+1,p.work,add,remove(()=>p.own===undefined?d.hidden.push(p.work):d.pending.splice(p.own,1)))})),
+  box,button('Copy EOD image',()=>share('eod'))));
+ return out};
+
+const LOGFILL={Completed:'#c6e0b4',Pending:'#ffc000'},OVERDUE='#ff5d5d';
+const STFILL={'Completed':['#dcfce7','#166534'],'Started (WIP)':['#fef3c7','#92400e'],'Not Started':['#fee2e2','#991b1b']};
+const paint=(e,c)=>{if(c)e.style.background=c;return e};
+function paintLog(r,row){paint(row.cells[1],LOGFILL[r.st]);if(r.st==='Pending'&&daysDue(r)<0)paint(row.cells[8],OVERDUE);return row}
+const validDue=r=>r.due>='2000'?r.due:'';
+const daysDue=r=>validDue(r)?Math.round((new Date(r.due)-new Date(date))/864e5):'';
+function dueCells(r){
+ const text=()=>validDue(r)?String(daysDue(r)):'Set a due date';
+ const out=el('span',{textContent:text()}),due=input(r,'due','date');
+ due.addEventListener('input',()=>{out.textContent=text();const cell=out.closest('td');if(cell)cell.style.background=r.st==='Pending'&&daysDue(r)<0?OVERDUE:''});
+ return [due,out]}
+views['Weekly Work Log']=()=>{
+ const f={v:filter},sel=select(f,'v',['All','Pending','Completed']);sel.style.width='160px';sel.onchange=()=>{filter=sel.value;render()};
+ const shown=db.log.map((r,i)=>[r,i]).filter(([r])=>filter==='All'||r.st===filter);
+ return [card('Work log (weekly)',el('label',{textContent:'Show'}),sel,
+  table(['SL.NO','PARTICULARS','ACTION TO BE TAKEN','Role','CURRENT STATUS','PRIORITY','STATUS','DUE DATE (blank = TBD)','DAYS DUE','OTHER REMARKS',''],
+   ...shown.map(([r,i],n)=>paintLog(r,tr(n+1,input(r,'p','area'),input(r,'a','area'),input(r,'role'),input(r,'cur','area'),listed(r,'pri','pris'),select(r,'st',['Pending','Completed']),...dueCells(r),input(r,'rem','area'),remove(()=>db.log.splice(i,1)))))),
+  button('+ Add work',()=>{db.log.push({p:'',a:'',role:'',cur:'',pri:'Medium',st:'Pending',due:'',rem:''});filter='All';save();render()},true),button('Copy work log image',()=>share('log')))]};
+
+views['Meetings (MOM)']=()=>{
+ const d=day();
+ return [card('Minutes of meeting dated '+dmy(date),el('label',{textContent:'Attendees (separate with commas)'}),input(d,'att'),
+  table(['Sl. No.','Discussion Point','Action to be Taken','Due Date (date, Completed or Ongoing)','Responsible',''],
+   ...d.mom.map((m,i)=>tr(i+1,input(m,'p','area'),input(m,'a','area'),listed(m,'due','dues'),input(m,'r'),remove(()=>d.mom.splice(i,1))))),
+  button('+ Add point',()=>{d.mom.push({p:'',a:'',due:'',r:''});save();render()},true),button('Copy MOM image',()=>share('mom')))]};
+
+// Project numbering and progress, as in the Excel tracker
+const SCORE=s=>s==='Completed'?1:s==='Started (WIP)'?db.wip/100:0;
+const kids=(p,n)=>p.phases.filter(x=>x.n.startsWith(n+'.'));
+const isLeaf=(p,x)=>!kids(p,x.n).length;
+const percent=list=>list.length?Math.round(list.reduce((a,x)=>a+SCORE(x.status),0)/list.length*100)+'%':'';
+const own=x=>x.status?Math.round(SCORE(x.status)*100)+'%':'';
+const rowPct=(p,x)=>percent(kids(p,x.n).filter(k=>isLeaf(p,k)&&k.status))||own(x);
+const levelFill=n=>n.split('.').length===2?'#eaf2f6':'';
+const projPct=p=>{const leaves=p.phases.filter(x=>isLeaf(p,x)&&x.status);return leaves.length?percent(leaves):p.status?Math.round(SCORE(p.status)*100)+'%':'0%'};
+const STATUSES=['','Completed','Started (WIP)','Not Started'];
+const byNumber=(a,b)=>a.n.localeCompare(b.n,undefined,{numeric:true});
+function addPhase(p,parent){
+ const siblings=p.phases.filter(x=>parent?x.n.startsWith(parent+'.')&&x.n.split('.').length===parent.split('.').length+1:x.n.split('.').length===2);
+ const last=Math.max(0,...siblings.map(x=>+x.n.split('.').pop()));
+ p.phases.push({n:(parent||(proj+1))+'.'+(last+1),name:'',desc:'',obj:'',date:'',status:'Not Started'});
+ p.phases.sort(byNumber);save();render()}
+const field=(label,node)=>el('div',{},el('label',{textContent:label}),node);
+views['Project Status']=()=>{
+ const pick=el('select',{className:'edit',style:'width:auto;max-width:100%'},...db.projects.map((p,i)=>el('option',{value:i,textContent:(i+1)+'. '+(p.name||'New project')})));
+ pick.value=proj;pick.onchange=()=>{proj=+pick.value;render()};
+ const add=button('+ Add project',()=>{db.projects.push({name:'',desc:'',obj:'',date:'',status:'Not Started',phases:[]});proj=db.projects.length-1;save();render()},true);add.classList.add('edit');
+ const p=db.projects[proj],pct=projPct(p);
+ const full=button(present?'Exit full screen (Esc)':'Full screen for meeting',()=>{present=!present;render()});
+ const wip=input(db,'wip','number',render);wip.style.width='80px';
+ return [el('div',{className:'card edit'},pick,' ',add),
+  card('Project Status Report',
+   el('div',{className:'grid'},field('Name of the Project',input(p,'name','area',render)),field('Expected Completion Date',input(p,'date','date')),field('Brief Description',input(p,'desc','area')),field('Intended Objective (Expected Business Benefit)',input(p,'obj','area')),field('Status',select(p,'status',STATUSES))),
+   el('p',{},el('b',{textContent:'Progress: '+pct})),el('div',{className:'bar'},el('i',{style:'width:'+pct})),
+   table(['Sl. No.','Phase / sub-topic','Brief Description','Intended Objective','Expected Completion','Status','Progress',''],
+    ...p.phases.map((x,i)=>{const sub=button('+ Sub',()=>addPhase(p,x.n),true);sub.classList.add('edit');
+     const row=tr(x.n,input(x,'name','area'),input(x,'desc','area'),input(x,'obj','area'),input(x,'date','date'),select(x,'status',STATUSES),rowPct(p,x),el('div',{},sub,remove(()=>p.phases=p.phases.filter(y=>y!==x&&!y.n.startsWith(x.n+'.')))));[...row.cells].forEach((c,k)=>paint(c,k===5?(STFILL[x.status]||[])[0]:levelFill(x.n)));return row})),
+   el('div',{className:'edit'},button('+ Add phase',()=>addPhase(p,''),true),button('Copy project report image',()=>share('proj')),el('label',{textContent:'Started (WIP) counts as (%)',style:'margin-top:10px'}),wip,
+    el('p',{textContent:'Progress counts only the phases listed. Add all planned phases, or a finished Phase 1 alone shows as 100%.'})),
+   full)]};
+
+views['History']=()=>{
+ const [y,m]=month.split('-').map(Number);
+ const shift=n=>{const d=new Date(y,m-1+n,1);month=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0');render()};
+ const jump=el('input',{type:'month',value:month,style:'width:auto'});jump.onchange=()=>{if(jump.value){month=jump.value;render()}};
+ const cal=el('div',{className:'cal'},...['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].map(t=>el('b',{textContent:t})));
+ for(let i=0;i<new Date(y,m-1,1).getDay();i++)cal.append(el('span'));
+ for(let n=1;n<=new Date(y,m,0).getDate();n++){const k=month+'-'+String(n).padStart(2,'0');
+  cal.append(el('div',{textContent:n,className:(hasData(db.days[k])?'has ':'')+(k===date?'sel':''),onclick:()=>{date=k;render()}}))}
+ const d=db.days[date];
+ return [card('History',el('div',{className:'row'},button('◀',()=>shift(-1),true),jump,button('▶',()=>shift(1),true)),el('p',{textContent:'Green dates have records. Click a date, then open it.'}),cal,
+  el('p',{},el('b',{textContent:dmy(date)+': '}),hasData(d)?tasks(d).length+' task(s), '+d.mom.length+' MOM point(s)':'No records'),
+  button('Open this date folder',openFolder),...['Daily Schedule','Day End Report (EOD)','Meetings (MOM)'].map(t=>button('Open '+t,()=>{tab=t;render()},true)))]};
+
+// Report images
+function image(title,sub,head,widths,body,o={}){
+ const W=widths.reduce((a,b)=>a+b,0),c=document.createElement('canvas'),x=c.getContext('2d');
+ const font=b=>(b?'bold ':'')+'17px '+(o.font||'"Bookman Old Style", Georgia, serif');
+ const wrap=(t,w,b)=>{x.font=font(b);const out=[];String(t).split('\n').forEach(part=>{let line='';part.split(' ').forEach(word=>{
+   const next=line?line+' '+word:word;
+   if(x.measureText(next).width<=w-16){line=next;return}
+   if(line)out.push(line);line=word;
+   while(x.measureText(line).width>w-16&&line.length>1){let i=line.length-1;while(i>1&&x.measureText(line.slice(0,i)).width>w-16)i--;out.push(line.slice(0,i));line=line.slice(i)}
+  });out.push(line)});return out};
+ const all=[{cells:[title],w:[W],b:true},...sub.map(s=>({cells:[s],w:[W]})),{cells:head,w:widths,b:true,fill:'headFill' in o?o.headFill:'#dcfbd3',color:o.headText},...body.map((r,n)=>Array.isArray(r)?{cells:r,w:widths,fills:o.fills&&o.fills(n)}:{cells:[r.label],w:[W],b:true})];
+ all.forEach(r=>{r.lines=r.cells.map((t,i)=>wrap(t,r.w[i],r.b));r.h=Math.max(...r.lines.map(l=>l.length))*22+14});
+ const H=all.reduce((a,r)=>a+r.h,0);
+ c.width=(W+2)*2;c.height=(H+2)*2;x.scale(2,2);x.fillStyle='#fff';x.fillRect(0,0,W+2,H+2);
+ let y=1;all.forEach(r=>{let px=1;r.lines.forEach((l,i)=>{
+   const bg=r.fills&&r.fills[i]||r.fill;if(bg){x.fillStyle=bg;x.fillRect(px,y,r.w[i],r.h)}
+   x.strokeStyle='#000';x.strokeRect(px,y,r.w[i],r.h);x.fillStyle=r.color||'#000';x.font=font(r.b);x.textBaseline='top';
+   const head=r.fill&&o.center,mid=o.center&&(head||(r.cells.length===5&&(i===0||i===3)));
+   x.font=font(r.b||(o.center&&r.cells.length===5&&i===1));
+   l.forEach((s,k)=>x.fillText(s,mid?px+(r.w[i]-x.measureText(s).width)/2:px+8,y+9+k*22));px+=r.w[i]});y+=r.h});
+ return c}
+const attendees=d=>d.att.split(',').map(a=>a.trim()).filter(Boolean);
+const momTitle=()=>'MINUTES OF MEETING DTD '+new Date(date+'T00:00').toLocaleDateString('en-GB',{day:'numeric',month:'long',year:'numeric'}).toUpperCase();
+const images={
+ sched:()=>sheet([65,130,500,260],[
+  {c:['Date',short(date)],b:[0,1]},{c:[]},{c:['WORK SCHEDULE'],b:[1],span:true},{c:[]},
+  {c:['Sl. No','Time','Work','Remarks'],b:[1,1,1,1],mid:[1,1,1,1],grid:true,top:true},
+  ...rows(day()).map((s,i)=>({c:[i+1,s.time,s.lunch?'✕ LUNCH':s.text,s.remarks],mid:[1,1],grid:true,red:s.lunch}))]),
+ eod:()=>{const d=day();return sheet([90,620,200],[
+  {c:['DAILY UPDATE','',short(date)],b:[1,0,1],big:true},
+  {c:['SL.NO','PARTICULARS','TIME TAKEN'],b:[1,1,1],mid:[1,1,1],grid:true,top:true},
+  ...tasks(d).map((t,i)=>({c:[i+1,t.work,taken(t)],grid:true})),{c:[]},
+  {c:['Pending Works :-'],b:[1],span:true},
+  ...pending(d).map((p,i)=>({c:[i+1,p.work,''],mid:[1]}))])},
+ log:()=>{const list=db.log.filter(r=>filter==='All'||r.st===filter);return image('WORK LOG',['Date: '+date.split('-').reverse().join('/')],['SL.NO','PARTICULARS','ACTION TO BE TAKEN','Role','CURRENT STATUS','PRIORITY','STATUS','DUE DATE','DAYS DUE','OTHER REMARKS'],[75,240,230,120,190,100,115,120,80,180],
+  list.map((r,i)=>[i+1,r.p,r.a,r.role,r.cur,r.pri,r.st,validDue(r)?dmy(r.due):'TBD',validDue(r)?daysDue(r):'TBD',r.rem]),
+  {headFill:'',fills:n=>{const r=list[n],f=[];f[1]=LOGFILL[r.st];if(r.st==='Pending'&&daysDue(r)<0)f[8]=OVERDUE;return f}})},
+ mom:()=>{const d=day();return image(momTitle(),['Attendees',...attendees(d).map((a,i)=>(i+1)+'.   '+a)],['Sl. No.','Discussion Point','Action to be Taken','Due Date','Responsible'],[90,270,540,180,190],d.mom.map((m,i)=>[i+1,m.p,m.a,m.due,m.r]),{font:'"Times New Roman", serif',center:true})},
+ proj:()=>{const p=db.projects[proj],list=[{n:String(proj+1),name:p.name,desc:p.desc,obj:p.obj,date:p.date,status:p.status,pct:projPct(p),level:'#c9dce6'},...p.phases.map(x=>({...x,pct:rowPct(p,x),level:levelFill(x.n)}))];
+  return image('Project Status Report',['Project Tracker'],['Sl. No.','Name of the Project','Brief Description','Intended Objective (Expected Business Benefit)','Expected Completion Date','Status','Progress'],[70,230,380,400,140,130,100],
+  list.map(x=>[x.n,x.name,x.desc,x.obj,dmy(x.date),x.status,x.pct]),
+  {headFill:'#233b50',headText:'#fff',fills:n=>{const l=list[n].level,f=[l,l,l,l,l,(STFILL[list[n].status]||[])[0],l];return f}})}
+};
+// Plain sheet layout used by the schedule and day-end pages
+const short=v=>{const[y,m,d]=v.split('-');return +d+'-'+'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ')[m-1]+'-'+y.slice(2)};
+function sheet(widths,data){
+ const W=widths.reduce((a,b)=>a+b,0),c=document.createElement('canvas'),x=c.getContext('2d');
+ const font=(b,big)=>(b?'bold ':'')+(big?22:16)+'px "Bookman Old Style", Georgia, serif';
+ const lines=(t,w)=>{const out=[];let line='';String(t).split(' ').forEach(word=>{const next=line?line+' '+word:word;if(!line||x.measureText(next).width<=w-12)line=next;else{out.push(line);line=word}});out.push(line);return out};
+ data.forEach(r=>{r.l=r.c.map((t,i)=>{x.font=font(r.b&&r.b[i],r.big);return r.big?[String(t)]:lines(t,r.span?W:widths[i])});r.h=Math.max(1,...r.l.map(l=>l.length))*21+10});
+ const H=data.reduce((a,r)=>a+r.h,0);
+ c.width=(W+20)*2;c.height=(H+20)*2;x.scale(2,2);x.fillStyle='#fff';x.fillRect(0,0,W+20,H+20);x.textBaseline='top';
+ let y=10,from=null,to=0;
+ data.forEach(r=>{let px=10;
+  if(r.top&&from===null)from=y;
+  r.l.forEach((l,i)=>{const w=r.span?W:widths[i];
+   if(r.red&&(i===1||i===2)){x.fillStyle='#f4a6a6';x.fillRect(px,y,w,r.h)}
+   if(r.grid){x.strokeStyle='#c8c8c8';x.strokeRect(px,y,w,r.h)}
+   x.fillStyle='#000';x.font=font(r.b&&r.b[i],r.big);
+   l.forEach((t,k)=>x.fillText(t,r.mid&&r.mid[i]?px+(w-x.measureText(t).width)/2:px+6,y+6+k*21));px+=w});
+  y+=r.h;if(r.grid)to=y});
+ x.strokeStyle='#000';x.lineWidth=1.5;x.strokeRect(10,from,W,to-from);
+ x.beginPath();const head=data.find(r=>r.top);x.moveTo(10,from+head.h);x.lineTo(10+W,from+head.h);x.stroke();
+ return c}
+function share(kind){
+ const c=images[kind](),download=()=>c.toBlob(b=>{el('a',{href:URL.createObjectURL(b),download:kind+'_'+date+'.png'}).click();toast('Copy was not allowed, so the image was downloaded.')});
+ try{navigator.clipboard.write([new ClipboardItem({'image/png':new Promise(r=>c.toBlob(r))})]).then(()=>toast('Image copied. Paste it with Ctrl+V.'),download)}catch(e){download()}}
+
+function render(){
+ $('#date').value=date;
+ $('#nav').replaceChildren(...Object.keys(views).map(n=>el('button',{textContent:n,className:n===tab?'on':'',onclick:()=>{tab=n;present=false;render()}})));
+ document.body.classList.toggle('present',present);
+ $('#main').replaceChildren(...views[tab]());
+}
+const go=v=>{date=v;month=v.slice(0,7);render()};
+const step=n=>{const d=new Date(date+'T00:00Z');d.setUTCDate(d.getUTCDate()+n);go(d.toISOString().slice(0,10))};
+$('#prev').onclick=()=>step(-1);$('#next').onclick=()=>step(1);$('#date').onchange=e=>e.target.value&&go(e.target.value);
+addEventListener('keydown',e=>{if(e.key==='Escape'&&present){present=false;render()}});
+
+const post=(url,body)=>fetch(url,{method:'POST',headers:{'Content-Type':'application/json','X-Daily-Work':'1'},body:JSON.stringify(body)});
+function openFolder(){post('/api/open',{date})}
+$('#folder').onclick=openFolder;
+const copy=v=>JSON.parse(JSON.stringify(v));
+const projectRows=projects=>projects.flatMap((p,i)=>{
+ const num=v=>v===''?'':parseInt(v)/100;
+ return [{n:String(i+1),name:p.name,desc:p.desc,obj:p.obj,date:p.date,status:p.status,pct:num(projPct(p))},
+  ...p.phases.map(x=>({n:x.n,name:x.name,desc:x.desc,obj:x.obj,date:x.date,status:x.status,pct:num(rowPct(p,x))}))]});
+// Everything the files for one date need
+function report(k){
+ const keep=date,keepFilter=filter;date=k;filter='All';
+ const d=db.days[k];
+ // A past date keeps the work log and projects as they were then
+ if(k>=localDate()||!d.logSnap){d.logSnap=copy(db.log);d.projSnap=copy(db.projects)}
+ const list=rows(d),png=c=>c.toDataURL('image/png');
+ const out={date:k,
+  slots:d.slots.map((s,i)=>({...s,text:list[i].text,work:list[i].text})),
+  tasks:tasks(d).map(t=>({work:t.work,taken:taken(t)})),
+  pending:pending(d).map(p=>p.work),
+  log:d.logSnap.map(r=>({...r,due:validDue(r)})),mom:d.mom,title:momTitle(),attendees:attendees(d),
+  wip:+db.wip||0,projects:projectRows(d.projSnap),
+  images:{Daily_Schedule:png(images.sched()),Day_End_Report:png(images.eod())}};
+ if(d.mom.length)out.images.MOM=png(images.mom());
+ date=keep;filter=keepFilter;return out}
+async function flush(){
+ if(saving){timer=setTimeout(flush,500);return}
+ saving=true;dirty=false;
+ try{
+  const wanted=[...new Set([date,localDate(),...touched])].filter(k=>db.days[k]&&(db.days[k].written||hasData(db.days[k])));
+  wanted.forEach(k=>db.days[k].written=true);
+  const reports=wanted.map(report);
+  const res=await post('/api/save',{rev,db,reports,latest:{wip:+db.wip||0,projects:projectRows(db.projects)}});
+  const out=await res.json();
+  if(res.status===409){stale=true;status(out.error,true);return}
+  if(!res.ok)throw new Error(out.error);
+  rev=out.rev;
+  if(!out.errors.length)wanted.forEach(k=>touched.delete(k));
+  if(out.errors.length){status(out.errors[0]+' Trying again shortly.',true);clearTimeout(timer);timer=setTimeout(flush,8000)}
+  else if(!dirty)status('Saved '+new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}));
+ }catch(e){dirty=true;status('NOT SAVED. Is the app still running? Trying again.',true);clearTimeout(timer);timer=setTimeout(flush,5000)}
+ finally{saving=false}
+}
+addEventListener('beforeunload',e=>{if(dirty||saving){e.preventDefault();e.returnValue=''}});
+(async()=>{
+ const got=await (await fetch('/api/data')).json();
+ rev=got.rev;db=got.db||seed();
+ let changed=!got.db;
+ Object.values(db.days).forEach(d=>{
+  d.slots.forEach(s=>{if(s.time==='Lunch'){s.time=LUNCH;s.lunch=true;changed=true}});
+  rows(d).forEach((r,i)=>{const s=d.slots[i];if(!s.lunch&&isDitto(s.work)){s.work=r.text;changed=true}})});
+ render();
+ if(changed)save();else status('Ready');
+})();
+</script>
+</body>
+</html>

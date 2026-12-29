@@ -1,0 +1,10 @@
+# Your records and company files stay on this computer
+Data/
+Records/
+templates/
+__pycache__/
+*.db
+*.xlsx
+*.png
+# Old sample pages contain real work text
+Daily_Work_App_Sample*.html

@@ -1,0 +1,173 @@
+"""Daily Work app: a small server that runs only on this computer.
+
+Data is kept in Data\\dailywork.db. Each date's files are written to Records\\DD-MM-YYYY.
+"""
+import argparse, base64, datetime, json, os, re, sqlite3, subprocess, threading, webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import excel
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+IMAGES = {"Daily_Schedule", "Day_End_Report", "MOM"}
+LOCK = threading.Lock()
+
+
+def connect():
+    db = sqlite3.connect(os.path.join(ROOT, "Data", "dailywork.db"))
+    db.execute("CREATE TABLE IF NOT EXISTS store (id INTEGER PRIMARY KEY, rev INTEGER, data TEXT)")
+    return db
+
+
+def read():
+    db = connect()
+    try:
+        row = db.execute("SELECT rev, data FROM store WHERE id = 1").fetchone()
+    finally:
+        db.close()
+    return {"rev": row[0], "db": json.loads(row[1])} if row else {"rev": 0, "db": None}
+
+
+def backup(db):
+    target = os.path.join(ROOT, "Data", "Backups", f"dailywork-{datetime.date.today()}.db")
+    copy = sqlite3.connect(target)
+    try:
+        db.backup(copy)
+    finally:
+        copy.close()
+
+
+def folder(date):
+    if not DATE.fullmatch(date):
+        raise ValueError("bad date")
+    y, m, d = date.split("-")
+    return os.path.join(ROOT, "Records", f"{d}-{m}-{y}")
+
+
+def attempt(errors, path, write):
+    try:
+        write(path)
+    except PermissionError:
+        errors.append(f"{os.path.basename(path)} is open. Close it in Excel.")
+    except Exception as e:
+        errors.append(f"{os.path.basename(path)} could not be written: {e}")
+
+
+def write_bytes(path, data):
+    with open(path, "wb") as f:
+        f.write(data)
+
+
+def write_reports(body):
+    errors = []
+    for report in body.get("reports", []):
+        out = folder(report["date"])
+        os.makedirs(out, exist_ok=True)
+        name = os.path.basename(out)
+        attempt(errors, os.path.join(out, f"Schedule_Reporting_{name}.xlsx"), lambda p: excel.write_schedule(p, report))
+        if report["mom"]:
+            attempt(errors, os.path.join(out, f"MOM_{name}.xlsx"), lambda p: excel.write_mom(p, report))
+        attempt(errors, os.path.join(out, f"Project_Status_Report_{name}.xlsx"),
+                lambda p: excel.write_project(p, {"wip": report["wip"], "projects": report["projects"]}))
+        for kind, url in report.get("images", {}).items():
+            if kind in IMAGES:
+                data = base64.b64decode(url.split(",", 1)[1])
+                attempt(errors, os.path.join(out, f"{kind}_{name}.png"), lambda p: write_bytes(p, data))
+    if body.get("latest"):
+        attempt(errors, os.path.join(ROOT, "Records", "Project_Status_Report.xlsx"),
+                lambda p: excel.write_project(p, body["latest"]))
+    return errors
+
+
+def save(body):
+    with LOCK:
+        db = connect()
+        try:
+            row = db.execute("SELECT rev FROM store WHERE id = 1").fetchone()
+            current = row[0] if row else 0
+            if body["rev"] != current:
+                return 409, {"error": "This page is out of date. Reload it before typing more."}
+            with db:
+                db.execute("INSERT OR REPLACE INTO store VALUES (1, ?, ?)", (current + 1, json.dumps(body["db"])))
+            backup(db)
+        finally:
+            db.close()
+        return 200, {"rev": current + 1, "errors": write_reports(body)}
+
+
+def open_window(address):
+    """Its own window in Edge (no tabs or address bar); otherwise the default browser."""
+    for root in ("ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"):
+        edge = os.path.join(os.environ.get(root, ""), "Microsoft", "Edge", "Application", "msedge.exe")
+        if os.path.isfile(edge):
+            subprocess.Popen([edge, f"--app={address}"])
+            return
+    webbrowser.open(address)
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass  # there is no console when started with pythonw
+
+    def reply(self, status, body, kind="application/json"):
+        data = body if isinstance(body, bytes) else json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def local(self):
+        # Refuse requests that reach this server under any other name.
+        port = self.server.server_address[1]
+        return self.headers.get("Host") in (f"127.0.0.1:{port}", f"localhost:{port}")
+
+    def do_GET(self):
+        if not self.local():
+            return self.reply(403, {})
+        if self.path == "/":
+            with open(os.path.join(HERE, "index.html"), "rb") as f:
+                return self.reply(200, f.read(), "text/html; charset=utf-8")
+        if self.path == "/api/data":
+            return self.reply(200, read())
+        self.reply(404, {})
+
+    def do_POST(self):
+        # The custom header stops other websites from posting to this server.
+        if not self.local() or self.headers.get("X-Daily-Work") != "1":
+            return self.reply(403, {})
+        try:
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if self.path == "/api/save":
+                return self.reply(*save(body))
+            if self.path == "/api/open":
+                path = folder(body["date"])
+                if not os.path.isdir(path):
+                    path = os.path.join(ROOT, "Records")
+                os.startfile(path)
+                return self.reply(200, {})
+            self.reply(404, {})
+        except Exception as e:
+            self.reply(500, {"error": str(e)})
+
+
+if __name__ == "__main__":
+    args = argparse.ArgumentParser()
+    args.add_argument("--root", default=HERE)
+    args.add_argument("--port", type=int, default=8765)
+    args.add_argument("--no-browser", action="store_true")
+    a = args.parse_args()
+    ROOT = os.path.abspath(a.root)
+    os.makedirs(os.path.join(ROOT, "Data", "Backups"), exist_ok=True)
+    os.makedirs(os.path.join(ROOT, "Records"), exist_ok=True)
+    address = f"http://127.0.0.1:{a.port}/"
+    try:
+        ThreadingHTTPServer.allow_reuse_address = False
+        server = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
+    except OSError:
+        server = None  # already running: just open the page
+    if not a.no_browser:
+        open_window(address)
+    if server:
+        server.serve_forever()
