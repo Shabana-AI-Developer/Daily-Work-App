@@ -65,8 +65,7 @@ def write_reports(body):
         os.makedirs(out, exist_ok=True)
         name = os.path.basename(out)
         attempt(errors, os.path.join(out, f"Schedule_Reporting_{name}.xlsx"), lambda p: excel.write_schedule(p, report))
-        if report["mom"]:
-            attempt(errors, os.path.join(out, f"MOM_{name}.xlsx"), lambda p: excel.write_mom(p, report))
+        attempt(errors, os.path.join(out, f"Weekly_Work_Log_{name}.xlsx"), lambda p: excel.write_worklog(p, report))
         attempt(errors, os.path.join(out, f"Project_Status_Report_{name}.xlsx"),
                 lambda p: excel.write_project(p, {"wip": report["wip"], "projects": report["projects"]}))
         for kind, url in report.get("images", {}).items():

@@ -1,4 +1,4 @@
-"""Writes the daily files by filling copies of the Excel templates. Standard library only."""
+"""Writes the Excel files by filling copies of the templates. Standard library only."""
 import datetime, math, os, re, zipfile
 from xml.sax.saxutils import escape
 
@@ -110,8 +110,68 @@ def drop_calc_chain(parts):
     parts["xl/workbook.xml"] = re.sub(r"<calcPr ", '<calcPr fullCalcOnLoad="1" ', book).encode()
 
 
+def keep_sheets(parts, keep):
+    """Removes every sheet of the template except these numbers, with whatever only they use."""
+    text = lambda n: parts[n].decode()
+    book, rels, types = text("xl/workbook.xml"), text("xl/_rels/workbook.xml.rels"), text("[Content_Types].xml")
+
+    def drop(name):
+        nonlocal types
+        folder_, file = name.rsplit("/", 1)
+        own = parts.pop(f"{folder_}/_rels/{file}.rels", None)
+        for target in re.findall(r'Target="\.\./([^"]+)"', own.decode() if own else ""):
+            drop("xl/" + target)
+        parts.pop(name, None)
+        types = re.sub(rf'<Override PartName="/{re.escape(name)}"[^>]*/>', "", types)
+
+    def unlink(rid):
+        nonlocal rels
+        entry = re.search(rf'<Relationship Id="{rid}" [^>]*/>', rels).group(0)
+        rels = rels.replace(entry, "")
+        drop("xl/" + re.search(r'Target="([^"]+)"', entry).group(1))
+
+    for entry, rid in re.findall(r'(<sheet [^>]*r:id="(rId\d+)"/>)', book):
+        target = re.search(rf'<Relationship Id="{rid}" [^>]*Target="worksheets/sheet(\d+)\.xml"', rels)
+        if int(target.group(1)) not in keep:
+            book = book.replace(entry, "")
+            unlink(rid)
+    if 1 not in keep:  # the work log sheet owns the filter buttons
+        for rid in re.findall(r'<x14:slicerCache r:id="(rId\d+)"/>', book):
+            unlink(rid)
+        book = re.sub(r'<ext [^>]*>(?:(?!</ext>).)*?slicerCaches(?:(?!</ext>).)*?</ext>', "", book, flags=re.S)
+        book = re.sub(r"<definedNames>.*?</definedNames>", "", book, flags=re.S)
+    book = re.sub(r' (activeTab|firstSheet)="\d+"', "", book)
+    for name in [n for n in parts if n.startswith("xl/worksheets/sheet")]:
+        parts[name] = text(name).replace(' tabSelected="1"', "").encode()
+    parts.pop("docProps/app.xml", None)  # it lists the sheet names
+    types = re.sub(r'<Override PartName="/docProps/app.xml"[^>]*/>', "", types)
+    parts["_rels/.rels"] = re.sub(r'<Relationship [^>]*Target="docProps/app.xml"/>', "", text("_rels/.rels")).encode()
+    parts["xl/workbook.xml"], parts["xl/_rels/workbook.xml.rels"] = book.encode(), rels.encode()
+    parts["[Content_Types].xml"] = types.encode()
+
+
+def add_week(parts, week, head, body):
+    """A second sheet in the work log file: this week and next week, Monday to Friday."""
+    rows = [f'<row r="1">{cell("A1", "Day", head)}{cell("B1", "Date", head)}{cell("C1", "Work log points", head)}</row>']
+    for n, d in enumerate(week, 2):
+        height = height_for([("\n".join(d["work"]), 80)]) or 18
+        rows.append(f'<row r="{n}" ht="{height}" customHeight="1">{cell(f"A{n}", d["name"], body)}'
+                    f'{cell(f"B{n}", d["date"], body)}{cell(f"C{n}", chr(10).join(d["work"]), body)}</row>')
+    parts["xl/worksheets/sheet7.xml"] = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        '<cols><col min="1" max="1" width="16" customWidth="1"/><col min="2" max="2" width="16" customWidth="1"/>'
+        f'<col min="3" max="3" width="90" customWidth="1"/></cols><sheetData>{"".join(rows)}</sheetData></worksheet>').encode()
+    kind = "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"
+    for name, end, new in (
+            ("xl/workbook.xml", "</sheets>", '<sheet name="WEEK PLAN" sheetId="20" r:id="rId99"/>'),
+            ("xl/_rels/workbook.xml.rels", "</Relationships>", '<Relationship Id="rId99" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet7.xml"/>'),
+            ("[Content_Types].xml", "</Types>", f'<Override PartName="/xl/worksheets/sheet7.xml" ContentType="{kind}"/>')):
+        parts[name] = parts[name].decode().replace(end, new + end).encode()
+
+
 def write_schedule(path, r):
-    """The four pages: daily schedule, updates, day end report and weekly work log."""
+    """One file for the day with three pages: daily schedule, updates and day end report."""
     parts = load(SCHEDULE)
     day = serial(r["date"])
     sheet = lambda n: parts[f"xl/worksheets/sheet{n}.xml"].decode()
@@ -158,7 +218,17 @@ def write_schedule(path, r):
         rows.append(item.row(end + 3 + i, {"A": i + 1, "B": work}))
     put(5, replace_rows(x, 3, rows))
 
-    # Weekly work log
+    keep_sheets(parts, {3, 4, 5})
+    drop_calc_chain(parts)
+    save_zip(path, parts)
+
+
+def write_worklog(path, r):
+    """The weekly work log in its own file, with the week's dates on a second page."""
+    parts = load(SCHEDULE)
+    day = serial(r["date"])
+    sheet = lambda n: parts[f"xl/worksheets/sheet{n}.xml"].decode()
+    put = lambda n, xml: parts.__setitem__(f"xl/worksheets/sheet{n}.xml", xml.encode())
     x = set_cell(sheet(1), "H1", day)
     data, blank, last = Template(x, 3), Template(x, 4), Template(x, 100)
     end = max(100, 2 + len(r["log"]))
@@ -195,6 +265,18 @@ def write_schedule(path, r):
     table = re.sub(r"<filterColumn .*?</filterColumn>", "", table, flags=re.S)
     parts["xl/tables/table1.xml"] = table.replace('ref="A2:J100"', f'ref="A2:J{end}"').encode()
 
+    # A DATE column after the template's own columns
+    head, body = Template(x, 2).styles["A"], Template(x, 3).styles["B"]
+    dated = Template(x, 3).styles["H"]
+    x = re.sub(r'(<row r="2"[^>]*>.*?)</row>', lambda m: m.group(1) + cell("K2", "DATE", head) + "</row>", x, count=1, flags=re.S)
+    x = x.replace('<col min="11" max="16384"', '<col min="11" max="11" width="16" customWidth="1"/><col min="12" max="16384"')
+    for n, w in enumerate(r["log"], 3):
+        if w.get("day"):
+            x = x.replace(f'<c r="K{n}"/>', "")
+            x = re.sub(rf'(<row r="{n}"[^>]*>.*?)</row>', lambda m: m.group(1) + cell(f"K{n}", serial(w["day"]), dated) + "</row>", x, count=1, flags=re.S)
+    put(1, x)
+    keep_sheets(parts, {1})
+    add_week(parts, r["week"], head, body)
     drop_calc_chain(parts)
     save_zip(path, parts)
 
@@ -227,54 +309,3 @@ def write_project(path, r):
     parts["xl/tables/table1.xml"] = table.replace('ref="B5:H25"', f'ref="B5:H{end}"').encode()
     drop_calc_chain(parts)
     save_zip(path, parts)
-
-
-def write_mom(path, r):
-    """A new workbook laid out like the MOM picture."""
-    widths = {"A": 9, "B": 28, "C": 62, "D": 18, "E": 18}
-    rows, merges = [], []
-
-    def add(values, styles, height=None):
-        n = len(rows) + 1
-        ht = f' ht="{height}" customHeight="1"' if height else ""
-        rows.append(f'<row r="{n}"{ht}>' + "".join(cell(f"{c}{n}", values.get(c), styles.get(c, 3)) for c in widths) + "</row>")
-        return n
-
-    add({"A": r["title"]}, {"A": 1, "B": 1, "C": 1}, 30)
-    merges.append("A1:C1")
-    n = add({"A": "Attendees"}, {"A": 1, "B": 1}, 26)
-    merges.append(f"A{n}:B{n}")
-    for i, name in enumerate(r["attendees"]):
-        add({"A": i + 1, "B": name}, {"A": 4}, 24)
-    add(dict(zip(widths, ["Sl. No.", "Discussion Point", "Action to be Taken", "Due Date", "Responsible"])),
-        {c: 2 for c in widths}, 30)
-    for i, m in enumerate(r["mom"]):
-        add({"A": i + 1, "B": m["p"], "C": m["a"], "D": m["due"], "E": m["r"]}, {"A": 4, "B": 5, "D": 4},
-            height_for([(m["p"], 24), (m["a"], 58), (m["r"], 16)], 17) or 24)
-
-    ns = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
-    rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
-    ct = "application/vnd.openxmlformats-officedocument.spreadsheetml"
-    head = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-    xf = lambda font, fill, h, v="center": (f'<xf numFmtId="0" fontId="{font}" fillId="{fill}" borderId="1" xfId="0" applyFont="1" '
-                                             f'applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="{h}" vertical="{v}" wrapText="1"/></xf>')
-    styles = (f'{head}<styleSheet {ns}><fonts count="3"><font><sz val="12"/><name val="Times New Roman"/></font>'
-              '<font><b/><sz val="14"/><name val="Times New Roman"/></font><font><b/><sz val="12"/><name val="Times New Roman"/></font></fonts>'
-              '<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>'
-              '<fill><patternFill patternType="solid"><fgColor rgb="FFDCFBD3"/></patternFill></fill></fills>'
-              '<borders count="2"><border/><border><left style="thin"/><right style="thin"/><top style="thin"/><bottom style="thin"/></border></borders>'
-              '<cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="6"><xf/>'
-              + xf(1, 0, "left") + xf(2, 2, "center") + xf(0, 0, "left") + xf(0, 0, "center") + xf(2, 0, "left")
-              + "</cellXfs></styleSheet>")
-    cols = "".join(f'<col min="{i}" max="{i}" width="{w}" customWidth="1"/>' for i, w in enumerate(widths.values(), 1))
-    sheet = (f'{head}<worksheet {ns}><sheetPr><pageSetUpPr fitToPage="1"/></sheetPr><cols>{cols}</cols><sheetData>{"".join(rows)}</sheetData>'
-             f'<mergeCells count="{len(merges)}">' + "".join(f'<mergeCell ref="{m}"/>' for m in merges) +
-             '</mergeCells><pageSetup orientation="landscape" fitToHeight="0"/></worksheet>')
-    save_zip(path, {
-        "[Content_Types].xml": f'{head}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="{ct}.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="{ct}.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="{ct}.styles+xml"/></Types>',
-        "_rels/.rels": f'{head}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{rel}/officeDocument" Target="xl/workbook.xml"/></Relationships>',
-        "xl/workbook.xml": f'{head}<workbook {ns} xmlns:r="{rel}"><sheets><sheet name="MOM" sheetId="1" r:id="rId1"/></sheets></workbook>',
-        "xl/_rels/workbook.xml.rels": f'{head}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{rel}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="{rel}/styles" Target="styles.xml"/></Relationships>',
-        "xl/styles.xml": styles,
-        "xl/worksheets/sheet1.xml": sheet,
-    })
