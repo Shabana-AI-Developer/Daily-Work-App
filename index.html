@@ -43,6 +43,7 @@ main:has(.wl){max-width:none}.card.wl{padding:12px}.wl table{table-layout:fixed}
 .wl select{padding:5px 0;font-size:12px}.wl input[type=date]{font-size:12px;padding:5px 2px}
 .wl .mini{white-space:normal;font-size:11px;padding:2px}.wl tr.sub td:first-child{padding-left:8px}.wl td:first-child,.wl th:first-child{white-space:nowrap;padding-right:0}.wl tr.sub td:nth-child(2){padding-left:14px!important}
 .wl th:nth-child(1){width:3.5%}.wl th:nth-child(2){width:17%}.wl th:nth-child(3){width:12%}.wl th:nth-child(4){width:8.5%}.wl th:nth-child(5){width:10%}.wl th:nth-child(6){width:9%}.wl th:nth-child(7){width:10.5%}.wl th:nth-child(8){width:12%}.wl th:nth-child(9){width:5.5%}.wl th:nth-child(10){width:7.5%}.wl th:nth-child(11){width:4.5%}
+td select{min-width:120px}
 .warn{color:#7a4a00;background:#fff3cd;padding:10px 14px;border-radius:8px;margin-bottom:14px}
 .row{display:flex;gap:8px;align-items:center;margin-top:6px}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:10px}
@@ -221,14 +222,21 @@ views['Meetings (MOM)']=()=>{
   button('+ Add point',()=>{d.mom.push({p:'',a:'',due:'',r:''});save();render()},true),button('Copy MOM image',()=>share('mom')))]};
 
 // Project numbering and progress, as in the Excel tracker
-const SCORE=s=>s==='Completed'?1:s==='Started (WIP)'?db.wip/100:0;
+// Completed is 100%. Started is what you set with the slider, or what its sub-tasks add up to
+const SCORE=x=>x.status==='Completed'?1:x.status==='Started (WIP)'?(+x.pct||0)/100:0;
 const kids=(p,n)=>p.phases.filter(x=>x.n.startsWith(n+'.'));
 const isLeaf=(p,x)=>!kids(p,x.n).length;
-const percent=list=>list.length?Math.round(list.reduce((a,x)=>a+SCORE(x.status),0)/list.length*100)+'%':'';
-const own=x=>x.status?Math.round(SCORE(x.status)*100)+'%':'';
+const percent=list=>list.length?Math.round(list.reduce((a,x)=>a+SCORE(x),0)/list.length*100)+'%':'';
+const own=x=>x.status?Math.round(SCORE(x)*100)+'%':'';
 const rowPct=(p,x)=>percent(kids(p,x.n).filter(k=>isLeaf(p,k)&&k.status))||own(x);
 const levelFill=n=>n.split('.').length===2?'#eaf2f6':'';
-const projPct=p=>{const leaves=p.phases.filter(x=>isLeaf(p,x)&&x.status);return leaves.length?percent(leaves):p.status?Math.round(SCORE(p.status)*100)+'%':'0%'};
+const isSet=x=>x.pct!==undefined&&x.pct!=='';
+const projPct=p=>{const leaves=p.phases.filter(x=>isLeaf(p,x)&&x.status);if(p.status==='Completed')return '100%';if(p.status==='Started (WIP)'&&isSet(p))return p.pct+'%';return leaves.length?percent(leaves):'0%'};
+function slider(item,shown,label=''){
+ const bar=el('input',{type:'range',min:0,max:100,step:5,value:parseInt(shown)||0}),text=el('b',{textContent:label+shown});
+ bar.style.cssText='width:100%;min-width:90px;padding:0;border:0';
+ bar.oninput=()=>{item.pct=+bar.value;text.textContent=label+bar.value+'%';save()};bar.onchange=()=>render();
+ return el('div',{},text,bar)}
 const STATUSES=['','Completed','Started (WIP)','Not Started'];
 const byNumber=(a,b)=>a.n.localeCompare(b.n,undefined,{numeric:true});
 function addPhase(p,parent){
@@ -243,16 +251,18 @@ views['Project Status']=()=>{
  const add=button('+ Add project',()=>{db.projects.push({name:'',desc:'',obj:'',date:'',status:'Not Started',phases:[]});proj=db.projects.length-1;save();render()},true);add.classList.add('edit');
  const p=db.projects[proj],pct=projPct(p);
  const full=button(present?'Exit full screen (Esc)':'Full screen for meeting',()=>{present=!present;render()});
- const wip=input(db,'wip','number',render);wip.style.width='80px';
- return [el('div',{className:'card edit'},pick,' ',add),
+  return [el('div',{className:'card edit'},pick,' ',add),
   card('Project Status Report',
    el('div',{className:'grid'},field('Name of the Project',input(p,'name','area',render)),field('Expected Completion Date',input(p,'date','date')),field('Brief Description',input(p,'desc','area')),field('Intended Objective (Expected Business Benefit)',input(p,'obj','area')),field('Status',select(p,'status',STATUSES))),
-   el('p',{},el('b',{textContent:'Progress: '+pct})),el('div',{className:'bar'},el('i',{style:'width:'+pct})),
+   p.status==='Started (WIP)'
+    // One progress line: a slider while the project is running, a plain bar otherwise
+    ?el('div',{style:'margin:12px 0'},slider(p,pct,'Progress: '),isSet(p)&&p.phases.length?button('Calculate from sub-tasks',()=>{p.pct='';save();render()},true):null)
+    :el('div',{},el('p',{},el('b',{textContent:'Progress: '+pct})),el('div',{className:'bar'},el('i',{style:'width:'+pct}))),
    table(['Sl. No.','Phase / sub-topic','Brief Description','Intended Objective','Expected Completion','Status','Progress',''],
     ...p.phases.map((x,i)=>{const sub=button('+ Sub',()=>addPhase(p,x.n),true);sub.classList.add('edit');
-     const row=tr(x.n,input(x,'name','area'),input(x,'desc','area'),input(x,'obj','area'),input(x,'date','date'),select(x,'status',STATUSES),rowPct(p,x),el('div',{},sub,remove(()=>p.phases=p.phases.filter(y=>y!==x&&!y.n.startsWith(x.n+'.')))));[...row.cells].forEach((c,k)=>paint(c,k===5?(STFILL[x.status]||[])[0]:levelFill(x.n)));return row})),
-   el('div',{className:'edit'},button('+ Add phase',()=>addPhase(p,''),true),button('Copy project report image',()=>share('proj')),el('label',{textContent:'Started (WIP) counts as (%)',style:'margin-top:10px'}),wip,
-    el('p',{textContent:'Progress counts only the phases listed. Add all planned phases, or a finished Phase 1 alone shows as 100%.'})),
+     const row=tr(x.n,input(x,'name','area'),input(x,'desc','area'),input(x,'obj','area'),input(x,'date','date'),select(x,'status',STATUSES),x.status==='Started (WIP)'&&isLeaf(p,x)?slider(x,rowPct(p,x)):rowPct(p,x),el('div',{},sub,remove(()=>p.phases=p.phases.filter(y=>y!==x&&!y.n.startsWith(x.n+'.')))));[...row.cells].forEach((c,k)=>paint(c,k===5?(STFILL[x.status]||[])[0]:levelFill(x.n)));return row})),
+   el('div',{className:'edit'},button('+ Add phase',()=>addPhase(p,''),true),button('Copy project report image',()=>share('proj')),
+    el('p',{textContent:'With sub-tasks, progress is their average, so list all planned phases. Without them, drag the slider.'})),
    full)]};
 
 views['History']=()=>{

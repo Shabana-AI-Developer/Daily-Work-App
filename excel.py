@@ -201,9 +201,9 @@ def write_schedule(path, r):
 
 def write_project(path, r):
     parts = load(PROJECT)
-    x = set_cell(parts["xl/worksheets/sheet1.xml"].decode(), "H3", r["wip"] / 100)
+    # Progress is written as the app calculated it, so "Started counts as" no longer applies
+    x = set_cell(set_cell(parts["xl/worksheets/sheet1.xml"].decode(), "H3", ""), "G3", "")
     template = Template(x, 7)
-    formula = re.search(r'<c r="H7"[^>]*>(<f>.*?</f>)', x, re.S).group(1)
     projects = r["projects"]
     end = max(25, 5 + len(projects))
     rows = []
@@ -216,7 +216,7 @@ def write_project(path, r):
             height = height_for([(p["name"], 30), (p["desc"], 48), (p["obj"], 52)]) or 18
         row = template.row(n, values, height)
         result = f'<v>{p["pct"]}</v>' if p and p["pct"] != "" else ""
-        row = re.sub(rf'<c r="H{n}"( s="\d+")?/>', lambda m: f'<c r="H{n}"{m.group(1) or ""}>{formula}{result}</c>', row)
+        row = re.sub(rf'<c r="H{n}"( s="\d+")?/>', lambda m: f'<c r="H{n}"{m.group(1) or ""}>{result}</c>', row)
         rows.append(row)
     x = replace_rows(x, 6, rows)
     for old in ("B6:F25 H6:H25", "G6:G25", "B6 B8:B25"):
