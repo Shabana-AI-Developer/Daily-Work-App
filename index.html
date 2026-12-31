@@ -91,8 +91,8 @@ const blankDay=()=>({slots:TIMES.map(t=>slot(t)),pending:[],hidden:[],handled:[]
 // A first-time start is empty; your own records live in the Data folder
 function seed(){return {days:{},log:[],wip:50,projects:[{name:'',desc:'',obj:'',date:'',status:'Not Started',phases:[]}]}}
 let db,rev=0,dirty=false,timer=null,saving=false,stale=false;
-// A new work day begins at 9:30 AM Indian time (IST is UTC+5:30), whatever the computer's time zone
-const DAY_STARTS=9.5,IST=5.5;
+// A new work day begins at 5:00 AM Indian time, ready before anyone starts work (IST is UTC+5:30), whatever the computer's time zone
+const DAY_STARTS=5,IST=5.5;
 const localDate=(now=Date.now())=>new Date(now+(IST-DAY_STARTS)*36e5).toISOString().slice(0,10);
 const status=(text,bad)=>{const e=$('#status');e.textContent=text;e.style.color=bad?'#ffb4b4':'#b7e4c7'};
 function save(){if(stale)return;dirty=true;status('Saving...');clearTimeout(timer);timer=setTimeout(flush,900)}
@@ -244,8 +244,9 @@ function weekRow(title,week,list){
 function weekCard(){
  const nums=numbered(),list=db.log.map((r,i)=>({...r,num:nums[i]}));
  const nav=(text,n)=>button(text,()=>go(addDays(date,n)),true);
- return card('Week plan',weekRow('This week',weekOf(date,list),list),weekRow('Next week',weekOf(addDays(date,7),list),list),
-  nav('\u25c0 Previous week',-7),nav('Next week \u25b6',7))}
+ const board=card('Week plan',weekRow('This week',weekOf(date,list),list),weekRow('Next week',weekOf(addDays(date,7),list),list),
+  nav('\u25c0 Previous week',-7),nav('Next week \u25b6',7));
+ board.classList.add('week');return board}
 
 views['Weekly Work Log']=()=>{
  const f={v:filter},sel=select(f,'v',['All','Pending','Started','Completed']);sel.style.width='160px';sel.onchange=()=>{filter=sel.value;render()};
@@ -256,13 +257,16 @@ views['Weekly Work Log']=()=>{
     const sub=r.sub?null:el('button',{className:'mini',textContent:'+ Sub-topic',onclick:()=>addSub(i)});
     const work=input(r,'p','area');if(!r.sub)work.style.fontWeight='600';
     const n=subCount(i);
-    const row=paintLog(r,tr(nums[i],work,input(r,'day','date',render),input(r,'a','area'),input(r,'role'),select(r,'pri',[...new Set(['High','Medium','Low',r.pri].filter(Boolean))]),select(r,'st',['Pending','Started','Completed']),...dueCells(r),input(r,'rem','area'),
+    const row=paintLog(r,tr(nums[i],work,input(r,'day','date'),input(r,'a','area'),input(r,'role'),select(r,'pri',[...new Set(['High','Medium','Low',r.pri].filter(Boolean))]),select(r,'st',['Pending','Started','Completed']),...dueCells(r),input(r,'rem','area'),
      el('div',{className:'st'},sub,remove(()=>db.log.splice(i,1+n),n?'this work and its '+n+' sub-topic(s)':'this work'))));
     row.className=r.sub?'sub':'main';
     if(r.sub){row.cells[1].style.paddingLeft='30px';row.cells[1].append(el('div',{className:'tree'},el('b',{textContent:'↳'}),work))}
     return row})),
   button('+ Add work',()=>{db.log.push(newWork(false));filter='All';save();render()},true),button('Copy work log image',()=>share('log')));
- page.classList.add('wl');return [page,weekCard()]};
+ page.classList.add('wl');
+ // Redraw only the week plan while typing, so the cursor stays where it is
+ page.addEventListener('input',()=>$('.card.week')?.replaceWith(weekCard()));
+ return [page,weekCard()]};
 
 // MOM due date: Completed, Ongoing or a date from the calendar, saved as dd-mm-yyyy
 function momDue(m){
