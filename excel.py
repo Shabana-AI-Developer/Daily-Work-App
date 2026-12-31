@@ -110,6 +110,48 @@ def drop_calc_chain(parts):
     parts["xl/workbook.xml"] = re.sub(r"<calcPr ", '<calcPr fullCalcOnLoad="1" ', book).encode()
 
 
+def add_pictures(parts, pictures):
+    """A PICTURES page at the end of the workbook: each pasted picture under its label."""
+    if not pictures:
+        return
+    ns = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+    rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    head = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    rows, anchors, links, row = [], [], [], 1
+    for n, p in enumerate(pictures, 1):
+        ext = p["name"].rsplit(".", 1)[1]
+        scale = min(1, 700 / p["w"])
+        width, height = round(p["w"] * scale), round(p["h"] * scale)
+        rows.append(f'<row r="{row}">{cell(f"A{row}", p["label"], None)}</row>')
+        anchors.append(
+            f'<xdr:oneCellAnchor><xdr:from><xdr:col>0</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>'
+            f'<xdr:ext cx="{width * 9525}" cy="{height * 9525}"/><xdr:pic><xdr:nvPicPr><xdr:cNvPr id="{n + 1}" name="Picture {n}"/><xdr:cNvPicPr/></xdr:nvPicPr>'
+            f'<xdr:blipFill><a:blip r:embed="rId{n}"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill>'
+            f'<xdr:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic><xdr:clientData/></xdr:oneCellAnchor>')
+        links.append(f'<Relationship Id="rId{n}" Type="{rel}/image" Target="../media/pasted{n}.{ext}"/>')
+        parts[f"xl/media/pasted{n}.{ext}"] = p["data"]
+        row += math.ceil(height / 20) + 3
+    wrap = lambda body: f'{head}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{body}</Relationships>'.encode()
+    parts["xl/worksheets/sheet9.xml"] = (f'{head}<worksheet {ns} xmlns:r="{rel}"><cols><col min="1" max="1" width="100" customWidth="1"/></cols>'
+                                         f'<sheetData>{"".join(rows)}</sheetData><drawing r:id="rId1"/></worksheet>').encode()
+    parts["xl/worksheets/_rels/sheet9.xml.rels"] = wrap(f'<Relationship Id="rId1" Type="{rel}/drawing" Target="../drawings/drawing9.xml"/>')
+    parts["xl/drawings/drawing9.xml"] = (f'{head}<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" '
+                                         f'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="{rel}">{"".join(anchors)}</xdr:wsDr>').encode()
+    parts["xl/drawings/_rels/drawing9.xml.rels"] = wrap("".join(links))
+    types = parts["[Content_Types].xml"].decode()
+    for ext, kind in (("png", "image/png"), ("jpg", "image/jpeg")):
+        if f'Extension="{ext}"' not in types:
+            types = types.replace("</Types>", f'<Default Extension="{ext}" ContentType="{kind}"/></Types>')
+    office = "application/vnd.openxmlformats-officedocument"
+    types = types.replace("</Types>", f'<Override PartName="/xl/worksheets/sheet9.xml" ContentType="{office}.spreadsheetml.worksheet+xml"/>'
+                                      f'<Override PartName="/xl/drawings/drawing9.xml" ContentType="{office}.drawing+xml"/></Types>')
+    parts["[Content_Types].xml"] = types.encode()
+    for name, end, new in (
+            ("xl/workbook.xml", "</sheets>", f'<sheet name="PICTURES" sheetId="30" xmlns:r="{rel}" r:id="rId98"/>'),
+            ("xl/_rels/workbook.xml.rels", "</Relationships>", f'<Relationship Id="rId98" Type="{rel}/worksheet" Target="worksheets/sheet9.xml"/>')):
+        parts[name] = parts[name].decode().replace(end, new + end).encode()
+
+
 def keep_sheets(parts, keep):
     """Removes every sheet of the template except these numbers, with whatever only they use."""
     text = lambda n: parts[n].decode()
@@ -255,6 +297,7 @@ def write_schedule(path, r):
     day_end_sheet(parts, r)
 
     keep_sheets(parts, {3, 4, 5})
+    add_pictures(parts, r.get("pics"))
     drop_calc_chain(parts)
     save_zip(path, parts)
 
@@ -316,6 +359,7 @@ def write_worklog(path, r):
     put(1, x)
     keep_sheets(parts, {1})
     add_week(parts, r["week"], head, body)
+    add_pictures(parts, r.get("pics"))
     drop_calc_chain(parts)
     save_zip(path, parts)
 
@@ -346,5 +390,6 @@ def write_project(path, r):
     parts["xl/worksheets/sheet1.xml"] = x.encode()
     table = parts["xl/tables/table1.xml"].decode()
     parts["xl/tables/table1.xml"] = table.replace('ref="B5:H25"', f'ref="B5:H{end}"').encode()
+    add_pictures(parts, r.get("pics"))
     drop_calc_chain(parts)
     save_zip(path, parts)

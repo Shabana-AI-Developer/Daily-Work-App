@@ -2,7 +2,7 @@
 
 Data is kept in Data\\dailywork.db. Each date's files are written to Records\\DD-MM-YYYY.
 """
-import argparse, base64, datetime, json, os, re, sqlite3, subprocess, threading, webbrowser
+import argparse, base64, datetime, hashlib, json, os, re, sqlite3, subprocess, threading, webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import excel, winicon
@@ -44,6 +44,38 @@ def folder(date):
     return os.path.join(ROOT, "Records", f"{d}-{m}-{y}")
 
 
+PICTURE = re.compile(r"[0-9a-f]{16}\.(png|jpg)")
+
+
+def add_picture(body):
+    """Keeps a pasted picture as a file in Data\\Images and returns its name."""
+    head, encoded = body["data"].split(",", 1)
+    data = base64.b64decode(encoded)
+    kind = "png" if data.startswith(b"\x89PNG") else "jpg" if data.startswith(b"\xff\xd8") else None
+    if not kind or len(data) > 10_000_000:
+        return 400, {"error": "Only PNG or JPEG pictures up to 10 MB."}
+    name = f"{hashlib.sha1(data).hexdigest()[:16]}.{kind}"
+    folder_ = os.path.join(ROOT, "Data", "Images")
+    os.makedirs(folder_, exist_ok=True)
+    write_bytes(os.path.join(folder_, name), data)
+    return 200, {"name": name}
+
+
+def picture(name):
+    if not PICTURE.fullmatch(name):
+        return None
+    path = os.path.join(ROOT, "Data", "Images", name)
+    if not os.path.isfile(path):
+        return None
+    with open(path, "rb") as f:
+        return f.read()
+
+
+def with_data(items):
+    """The pictures a workbook needs, with their contents."""
+    return [{**i, "data": data} for i in items if (data := picture(i["name"])) and i["w"] and i["h"]]
+
+
 def attempt(errors, path, write):
     try:
         write(path)
@@ -64,17 +96,18 @@ def write_reports(body):
         out = folder(report["date"])
         os.makedirs(out, exist_ok=True)
         name = os.path.basename(out)
-        attempt(errors, os.path.join(out, f"Schedule_Reporting_{name}.xlsx"), lambda p: excel.write_schedule(p, report))
-        attempt(errors, os.path.join(out, f"Weekly_Work_Log_{name}.xlsx"), lambda p: excel.write_worklog(p, report))
+        pics = {k: with_data(v) for k, v in report.get("pictures", {}).items()}
+        attempt(errors, os.path.join(out, f"Schedule_Reporting_{name}.xlsx"), lambda p: excel.write_schedule(p, {**report, "pics": pics.get("schedule", [])}))
+        attempt(errors, os.path.join(out, f"Weekly_Work_Log_{name}.xlsx"), lambda p: excel.write_worklog(p, {**report, "pics": pics.get("worklog", [])}))
         attempt(errors, os.path.join(out, f"Project_Status_Report_{name}.xlsx"),
-                lambda p: excel.write_project(p, {"wip": report["wip"], "projects": report["projects"]}))
+                lambda p: excel.write_project(p, {"wip": report["wip"], "projects": report["projects"], "pics": pics.get("project", [])}))
         for kind, url in report.get("images", {}).items():
             if kind in IMAGES:
                 data = base64.b64decode(url.split(",", 1)[1])
                 attempt(errors, os.path.join(out, f"{kind}_{name}.png"), lambda p: write_bytes(p, data))
     if body.get("latest"):
         attempt(errors, os.path.join(ROOT, "Records", "Project_Status_Report.xlsx"),
-                lambda p: excel.write_project(p, body["latest"]))
+                lambda p: excel.write_project(p, {**body["latest"], "pics": with_data(body["latest"].get("pictures", {}).get("project", []))}))
     return errors
 
 
@@ -131,6 +164,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, f.read(), "text/html; charset=utf-8")
         if self.path == "/api/data":
             return self.reply(200, read())
+        if self.path.startswith("/images/"):
+            data = picture(self.path[8:])
+            if data:
+                return self.reply(200, data, "image/png" if self.path.endswith(".png") else "image/jpeg")
         self.reply(404, {})
 
     def do_POST(self):
@@ -141,6 +178,8 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             if self.path == "/api/save":
                 return self.reply(*save(body))
+            if self.path == "/api/image":
+                return self.reply(*add_picture(body))
             if self.path == "/api/open":
                 path = folder(body["date"])
                 if not os.path.isdir(path):

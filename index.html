@@ -55,6 +55,10 @@ td select{min-width:120px}
 .chip.Started .tag{background:#dcebfa}.chip.Completed .tag{background:#dcf2dc}
 .none{color:#9aa6b2;font-size:12px}
 @media(max-width:760px){.board{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.pics{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px}
+.pics>div{position:relative;max-width:100%}.pics img{display:block;max-width:100%;max-height:90px;border:1px solid #cfd6df;border-radius:6px;cursor:zoom-in}
+.pics .x{position:absolute;top:2px;right:2px;background:#fffd;border-radius:50%;width:20px;height:20px;line-height:18px;padding:0;font-size:15px}
+.zoom{position:fixed;inset:0;background:#000c;display:flex;align-items:center;justify-content:center;z-index:20;cursor:zoom-out}.zoom img{max-width:95%;max-height:95%}
 .warn{color:#7a4a00;background:#fff3cd;padding:10px 14px;border-radius:8px;margin-bottom:14px}
 .row{display:flex;gap:8px;align-items:center;margin-top:6px}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:10px}
@@ -120,9 +124,61 @@ function eodRows(d){const out=[];
  return out.map(x=>({time:x.to?x.from+'-'+x.to:x.from,work:x.work,taken:x.missed?'Not Done':spent(x.mins)}))}
 const pending=d=>[...tasks(d).filter(t=>t.st!=='Done'&&!d.hidden.includes(t.work)).map(t=>({work:t.work})),...d.pending.map((p,i)=>({work:p,own:i}))];
 
+// Pictures can be pasted or dropped into any text box; the typing stays as it is
+const NO_PICS=['time','v','att','pct','lost'];
+const picsOf=(obj,key)=>obj.pics?.[key]||[];
+const picCache={};
+function loadPic(name){return picCache[name]?.ready||(picCache[name]=(()=>{const img=new Image(),entry={img};
+ entry.ready=new Promise(done=>{img.onload=img.onerror=()=>done()});img.src='/images/'+name;return entry})()).ready}
+function allPicNames(node,out=new Set()){if(node&&typeof node==='object')for(const [k,v] of Object.entries(node)){if(k==='pics')Object.values(v).forEach(list=>list.forEach(n=>out.add(n)));else allPicNames(v,out)}return [...out]}
+function takesPictures(e,obj,key){
+ e.pics={obj,key};e.title='You can paste a picture here (Ctrl+V)';
+ const take=(ev,data)=>{const files=[...(data?.files||[])].filter(f=>f.type.startsWith('image/'));
+  // text copied from Excel or Word also carries a picture of itself: keep the text then
+  if(!files.length||data.getData('text/plain'))return;
+  ev.preventDefault();files.forEach(f=>addPicture(e,f))};
+ e.addEventListener('paste',ev=>take(ev,ev.clipboardData));
+ e.addEventListener('dragover',ev=>ev.preventDefault());
+ e.addEventListener('drop',ev=>take(ev,ev.dataTransfer))}
+async function addPicture(e,file){
+ try{
+  const bmp=await createImageBitmap(file),scale=Math.min(1,1400/bmp.width),c=document.createElement('canvas');
+  c.width=Math.round(bmp.width*scale);c.height=Math.round(bmp.height*scale);const x=c.getContext('2d');x.drawImage(bmp,0,0,c.width,c.height);
+  let data=c.toDataURL('image/png');
+  if(data.length>15e5){x.globalCompositeOperation='destination-over';x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);data=c.toDataURL('image/jpeg',.9)}
+  const res=await post('/api/image',{data}),out=await res.json();
+  if(!res.ok)throw new Error(out.error||'the app needs to be restarted');
+  await loadPic(out.name);
+  const {obj,key}=e.pics;obj.pics=obj.pics||{};obj.pics[key]=[...picsOf(obj,key),out.name];
+  save();showPictures(e);toast('Picture added.')
+ }catch(err){toast('Picture not added: '+err.message)}}
+function showPictures(e){
+ const {obj,key}=e.pics,host=e.parentNode.classList.contains('tree')?e.parentNode:e;
+ if(host.nextSibling?.classList?.contains('pics'))host.nextSibling.remove();
+ const list=picsOf(obj,key);if(!list.length)return;
+ host.after(el('div',{className:'pics'},...list.map(name=>el('div',{},
+  el('img',{src:'/images/'+name,title:'Click to enlarge',onclick:()=>{const big=el('div',{className:'zoom',onclick:()=>big.remove()},el('img',{src:'/images/'+name}));document.body.append(big)}}),
+  el('button',{className:'x edit',textContent:'×',title:'Remove picture',onclick:()=>{if(!confirm('Are you sure you want to remove this picture?'))return;obj.pics[key]=picsOf(obj,key).filter(n=>n!==name);save();showPictures(e)}})))))}
+
+// The pictures that belong to each report
+const picItems=(obj,label,keys)=>keys.flatMap(([key,title])=>picsOf(obj,key).map(name=>({label:label+' - '+title,name,w:picCache[name]?.img.naturalWidth||0,h:picCache[name]?.img.naturalHeight||0})));
+const schedulePics=d=>d.slots.flatMap((s,i)=>picItems(s,'Sl. No '+(i+1)+' ('+s.time+')',[['work','Work'],['remarks','Remarks'],['reason','Reason']]));
+const logPics=list=>list.flatMap(r=>picItems(r,r.num+' '+r.p,[['p','Particulars'],['a','Action to be taken'],['role','Role'],['rem','Other remarks']]));
+const momPics=d=>d.mom.flatMap((m,i)=>picItems(m,'Point '+(i+1),[['p','Discussion point'],['a','Action to be taken'],['r','Responsible']]));
+const projectPics=(projects,from=0)=>projects.flatMap((p,i)=>[p,...p.phases].flatMap(x=>picItems(x,(x.n||from+i+1)+' '+x.name,[['name','Name'],['desc','Brief description'],['obj','Intended objective']])));
+function withPictures(base,items){
+ items=items.filter(i=>i.w&&i.h);if(!items.length)return base;
+ const W=base.width/2,fit=i=>Math.min(1,(W-20)/i.w);
+ const c=document.createElement('canvas');c.width=base.width;c.height=base.height+2*items.reduce((a,i)=>a+i.h*fit(i)+40,10);
+ const x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);x.drawImage(base,0,0);x.scale(2,2);
+ let y=base.height/2+4;x.textBaseline='top';x.font='bold 15px "Segoe UI",Arial,sans-serif';
+ items.forEach(i=>{const k=fit(i);x.fillStyle='#000';x.fillText(i.label,10,y+4);x.drawImage(picCache[i.name].img,10,y+28,i.w*k,i.h*k);y+=i.h*k+40});
+ return c}
+
 function input(obj,key,type='text',after){
  const e=el(type==='area'?'textarea':'input',{value:obj[key]??''});if(type==='area')e.rows=1;else e.type=type;
- e.oninput=()=>{obj[key]=e.value;save()};if(after)e.onchange=after;return e}
+ e.oninput=()=>{obj[key]=e.value;save()};if(after)e.onchange=after;
+ if((type==='text'||type==='area')&&!NO_PICS.includes(key))takesPictures(e,obj,key);return e}
 function select(obj,key,opts){const e=el('select',{},...opts.map(o=>el('option',{textContent:o,value:o})));e.value=obj[key];e.onchange=()=>{obj[key]=e.value;save();render()};return e}
 const listed=(obj,key,id)=>{const e=input(obj,key);e.setAttribute('list',id);return e};
 const table=(heads,...trs)=>el('table',{},el('tr',{},...heads.map(h=>el('th',{textContent:h}))),...trs);
@@ -408,6 +464,10 @@ function sheet(widths,data){
  x.strokeStyle='#000';x.lineWidth=1.5;x.strokeRect(10,from,W,to-from);
  x.beginPath();const head=data.find(r=>r.top);x.moveTo(10,from+head.h);x.lineTo(10+W,from+head.h);x.stroke();
  return c}
+// every report picture gets the pasted pictures underneath
+for(const [kind,items] of Object.entries({sched:()=>schedulePics(day()),eod:()=>schedulePics(day()),mom:()=>momPics(day()),
+ log:()=>{const nums=numbered();return logPics(db.log.map((r,i)=>({...r,num:nums[i]})).filter(r=>filter==='All'||r.st===filter))},
+ proj:()=>projectPics([db.projects[proj]],proj)})){const plain=images[kind];images[kind]=()=>withPictures(plain(),items())}
 function share(kind){
  const c=images[kind](),download=()=>c.toBlob(b=>{el('a',{href:URL.createObjectURL(b),download:kind+'_'+date+'.png'}).click();toast('Copy was not allowed, so the image was downloaded.')});
  try{navigator.clipboard.write([new ClipboardItem({'image/png':new Promise(r=>c.toBlob(r))})]).then(()=>toast('Image copied. Paste it with Ctrl+V.'),download)}catch(e){download()}}
@@ -417,6 +477,7 @@ function render(){
  $('#nav').replaceChildren(...Object.keys(views).map(n=>el('button',{textContent:n,className:n===tab?'on':'',onclick:()=>{tab=n;present=false;render()}})));
  document.body.classList.toggle('present',present);
  $('#main').replaceChildren(...views[tab]());
+ document.querySelectorAll('#main input,#main textarea').forEach(e=>e.pics&&showPictures(e));
 }
 const go=v=>{date=v;month=v.slice(0,7);render()};
 const step=n=>{const d=new Date(date+'T00:00Z');d.setUTCDate(d.getUTCDate()+n);go(d.toISOString().slice(0,10))};
@@ -444,6 +505,7 @@ function report(k){
   pending:pending(d).map(p=>p.work),
   log:d.logSnap.map(r=>({...r,due:validDue(r),days:daysShown(r)})),mom:d.mom,title:momTitle(),attendees:attendees(d),
   week:[...weekOf(k,d.logSnap),...weekOf(addDays(k,7),d.logSnap)].map(({name,date,work})=>({name,date,work})),wip:+db.wip||0,projects:projectRows(d.projSnap),
+  pictures:{schedule:schedulePics(d),worklog:logPics(d.logSnap),project:projectPics(d.projSnap)},
   images:{Daily_Schedule:png(images.sched()),Day_End_Report:png(images.eod())}};
  if(d.mom.length)out.images.MOM=png(images.mom());
  date=keep;filter=keepFilter;return out}
@@ -453,8 +515,9 @@ async function flush(){
  try{
   const wanted=[...new Set([date,localDate(),...touched])].filter(k=>db.days[k]&&(db.days[k].written||hasData(db.days[k])));
   wanted.forEach(k=>db.days[k].written=true);
+  await Promise.all(allPicNames(db).map(loadPic));
   const reports=wanted.map(report);
-  const res=await post('/api/save',{rev,db,reports,latest:{wip:+db.wip||0,projects:projectRows(db.projects)}});
+  const res=await post('/api/save',{rev,db,reports,latest:{wip:+db.wip||0,projects:projectRows(db.projects),pictures:{project:projectPics(db.projects)}}});
   const out=await res.json();
   if(res.status===409){stale=true;status(out.error,true);return}
   if(!res.ok)throw new Error(out.error);
@@ -473,6 +536,7 @@ addEventListener('beforeunload',e=>{if(dirty||saving){e.preventDefault();e.retur
  Object.values(db.days).forEach(d=>{
   d.slots.forEach(s=>{if(s.time==='Lunch'){s.time=LUNCH;s.lunch=true;changed=true}});
   rows(d).forEach((r,i)=>{const s=d.slots[i];if(!s.lunch&&isDitto(s.work)){s.work=r.text;changed=true}})});
+ await Promise.all(allPicNames(db).map(loadPic));
  render();
  if(changed)save();else status('Ready');
 })();
