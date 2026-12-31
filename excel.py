@@ -274,10 +274,11 @@ def write_worklog(path, r):
         if i < len(r["log"]):
             w = r["log"][i]
             num = str(w.get("num") or i + 1)
-            values = {"A": int(num) if num.isdigit() else "   " + num, "B": "      \u21b3 " + w["p"] if "." in num else w["p"], "C": w["a"], "D": w["role"], "E": w["cur"], "F": w["pri"],
+            left = str(w.get("days", ""))
+            values = {"A": int(num) if num.isdigit() else "   " + num, "B": "      \u21b3 " + w["p"] if "." in num else w["p"], "C": w["a"], "D": w["role"], "F": w["pri"],
                       "G": w["st"], "H": serial(w["due"]) if w["due"] else "TBD",
-                      "I": serial(w["due"]) - day if w["due"] else w.get("days", ""), "J": w["rem"]}
-            rows.append(data.row(n, values, height_for([(w["p"], 42), (w["a"], 34), (w["cur"], 34), (w["rem"], 28)])))
+                      "I": int(left) if left.isdigit() else left, "J": w["rem"]}
+            rows.append(data.row(n, values, height_for([(w["p"], 42), (w["a"], 34), (w["rem"], 28)])))
         else:
             rows.append((last if n == end else blank).row(n, {}))
     x = replace_rows(x, 3, rows).replace('sqref="I3:I22"', f'sqref="I3:I{end}"')
@@ -294,7 +295,7 @@ def write_worklog(path, r):
     x = re.sub(r'<conditionalFormatting sqref="B3:B100">.*?</conditionalFormatting>',
                lambda m: f'<conditionalFormatting sqref="B3:B{end}">{rules}</conditionalFormatting>', x, flags=re.S)
     x = x.replace('<formula>AND($G3="PENDING", $I3&lt;0)</formula>',
-                  '<formula>AND($G3&lt;&gt;"Completed",ISNUMBER($I3),$I3&lt;0)</formula>')
+                  '<formula>AND($G3&lt;&gt;"Completed",ISNUMBER($H3),$H3&lt;$H$1)</formula>')
     x = x.replace('"Pending,Completed"', '"Pending,Started,Completed"')
     put(1, x)
     table = parts["xl/tables/table1.xml"].decode()
@@ -310,6 +311,8 @@ def write_worklog(path, r):
         if w.get("day"):
             x = x.replace(f'<c r="K{n}"/>', "")
             x = re.sub(rf'(<row r="{n}"[^>]*>.*?)</row>', lambda m: m.group(1) + cell(f"K{n}", serial(w["day"]), dated) + "</row>", x, count=1, flags=re.S)
+    # Current Status is not used: hide that column of the template
+    x = x.replace('<col min="5" max="5" ', '<col min="5" max="5" hidden="1" ')
     put(1, x)
     keep_sheets(parts, {1})
     add_week(parts, r["week"], head, body)
